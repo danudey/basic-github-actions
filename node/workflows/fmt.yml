@@ -63,7 +63,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         if: env.PACKAGE_MANAGER == 'pnpm'
         with:
           version: ${{ env.PNPM_VERSION }}
@@ -134,7 +134,7 @@ jobs:
       # Delete this step if the project has no Markdown worth checking. It is
       # here because a README that will not render is a release-day surprise.
       - name: docs
-        uses: DavidAnson/markdownlint-cli2-action@696eb3f2509270d7b882d2aa68347bc676e7af34 # v25.0.0
+        uses: DavidAnson/markdownlint-cli2-action@3ce8f712b5d8f31acd8e201be6d97e3d2bb23eb7 # v25.1.0
         with:
           globs: |
             **/*.md
