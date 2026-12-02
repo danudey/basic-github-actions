@@ -29,6 +29,32 @@ directory's copy already contains the `github-actions` entry, so use that one
 and delete `universal/dependabot.yml`. For a polyglot repository, append the
 second `updates:` entry from each language you use into the one file.
 
+## Install with Claude Code
+
+This repository is also a Claude Code plugin marketplace. Its `setup-ci` skill
+does the steps above for you: it detects the languages in your repository,
+asks what you want (which workflows, test runners, cross-compile and release
+targets, minimum Rust version, …) with Claude Code's question prompts, copies and
+edits the files, and pins every action at the version policy you choose
+(the library's pins, latest patch, latest minor, or newest).
+
+```
+/plugin marketplace add danudey/basic-github-actions
+/plugin install basic-github-actions@basic-github-actions
+```
+
+Then, in the repository you want to set up: `/basic-github-actions:setup-ci`,
+or ask Claude to "set up CI for this repo".
+
+To get updates as they land (template changes, and the weekly pin refresh),
+turn on auto-update once: `/plugin` → Marketplaces → `basic-github-actions`
+→ Enable auto-update. Third-party marketplaces have it off by default.
+
+The skill itself is in `skills/setup-ci/`. Each language has its question set
+in `skills/setup-ci/references/<language>.md`. A language added later
+without one still works: the skill builds questions from its workflows'
+`WHAT TO CHANGE` blocks.
+
 ## What is here
 
 | | code quality | build & test | release | audit | format |

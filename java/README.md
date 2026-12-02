@@ -7,7 +7,8 @@ cp java/dependabot.yml       .github/dependabot.yml
 cp universal/release-please-config.json universal/.release-please-manifest.json .
 ```
 
-Then set `release-type: maven` in `release-please-config.json`, and enable
+Then set the `release-type` in `release-please-config.json` (`maven`, or for
+Gradle see [Versioning a Gradle build](#versioning-a-gradle-build)), and enable
 `language: java-kotlin, build-mode: autobuild` in `codeql.yml`.
 
 Also: delete whichever of the `maven` and `gradle` entries in `dependabot.yml`
@@ -42,7 +43,9 @@ privileges. It has been a real attack.
 | all | `BUILD_TOOL` | `maven` or `gradle` |
 | all | `WORKING_DIRECTORY` | the directory holding `pom.xml` or `build.gradle` |
 | all | `DISTRIBUTION` | `temurin`, or `graalvm` for a native image |
+| all | `JAVA_VERSION` | the one JDK for every single-JDK job (in `ci.yml`, only the `reproducible` job) |
 | `ci.yml` | `matrix.java` | every version you support |
+| `fmt.yml` | `SORTPOM_ARGS` | the pom order, when Spotless does not format the pom |
 | `audit.yml` | `SEVERITY` | the floor that fails the build |
 
 ### The JDK matrix
@@ -141,6 +144,8 @@ configured.
     <pom>
       <sortPom>
         <expandEmptyElements>false</expandEmptyElements>
+        <!-- Sorted dependencies are what stop every bump conflicting. -->
+        <sortDependencies>groupId,artifactId</sortDependencies>
       </sortPom>
     </pom>
     <markdown><flexmark/></markdown>
@@ -166,6 +171,13 @@ spotless {
 }
 ```
 
+With a `<sortPom>` section like this one, Spotless owns the pom and `fmt.yml`'s
+"pom is sorted" step stands down. Without one, that step runs sortpom itself
+with `SORTPOM_ARGS`, which match Spotless's defaults plus sorted dependencies.
+The two must not both check the pom: sortpom's own plugin defaults to
+`expandEmptyElements=true` and Spotless's to `false`, so each would fail on a
+pom the other wrote.
+
 ### A `release` profile, for Maven
 
 `release.yml` runs `-Prelease deploy`. Put the GPG signing and javadoc plugin
@@ -180,6 +192,9 @@ key:
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>
         <artifactId>maven-gpg-plugin</artifactId>
+        <!-- 3.2.0 or newer: setup-java passes the passphrase through
+             gpg.passphraseEnvName, which older versions ignore. -->
+        <version>3.2.8</version>
         <executions><execution>
           <id>sign-artifacts</id><phase>verify</phase>
           <goals><goal>sign</goal></goals>
@@ -222,11 +237,57 @@ The `server-id: central` on `setup-java` has to match the `<id>` in the pom's
 `<distributionManagement>`, or Maven looks for credentials it cannot find and
 fails with a 401.
 
+### Gradle: the vanniktech plugin
+
+For Gradle, `release.yml` runs `publishToMavenCentral`, which comes from the
+`com.vanniktech.maven.publish` plugin. The Publish step passes the four secrets
+as `ORG_GRADLE_PROJECT_mavenCentralUsername`, `…mavenCentralPassword`,
+`…signingInMemoryKey` and `…signingInMemoryKeyPassword`, which Gradle reads as
+project properties; nothing in the build file should hard-code them.
+
+The build job runs `assemble javadocJar sourcesJar`, and those two tasks only
+exist when the build asks for them:
+
+```groovy
+plugins {
+  id 'java-library'
+  id 'com.vanniktech.maven.publish' version '0.37.0'
+}
+
+java {
+  withJavadocJar()
+  withSourcesJar()
+}
+
+mavenPublishing {
+  // Without automaticRelease the upload waits for you to press Publish at
+  // https://central.sonatype.com/publishing/deployments.
+  publishToMavenCentral(true)
+  signAllPublications()
+  coordinates('com.example', 'mylib', version)
+  pom { /* name, description, url, licenses, developers, scm */ }
+}
+```
+
+For an application that is only attached to the GitHub release, remove
+`javadocJar sourcesJar` from the build step instead.
+
 ### GitHub Packages instead
 
 Much simpler and needs no secrets at all: `secrets.GITHUB_TOKEN` with
 `packages: write`, and no GPG signature required. There is a commented
-`publish-github-packages` job at the bottom of `release.yml`.
+`publish-github-packages` job at the bottom of `release.yml`, for Maven or
+Gradle: the pom's `<distributionManagement>` (with `<id>github</id>`) or the
+Gradle `publishing { repositories { } }` block must point at
+`https://maven.pkg.github.com/OWNER/REPO`.
+
+### Central gets its own build
+
+The `build` job's jars are what `github-release` signs, attests and attaches.
+`publish-central` does not upload those; `deploy` and `publishToMavenCentral`
+build again from the same tag. The jar on Central is byte-identical to the
+attested one only if the build is reproducible, which is one more reason to
+do the next section.
 
 The trade-off: consumers must add your GitHub Packages repository to their
 `settings.xml` **and authenticate to it**, even for a public package. For an
@@ -235,13 +296,15 @@ Central.
 
 ### Reproducible builds
 
-`ci.yml` has a `reproducible` job, disabled with `if: false`. Turn it on once
-you have configured for it, because it matters more than it sounds:
+`ci.yml` has a `reproducible` job, off until you set the repository variable
+`REPRODUCIBLE_BUILD` to `true` (Settings → Secrets and variables → Actions →
+Variables). Turn it on once you have configured for it, because it matters more
+than it sounds:
 
 A jar embeds timestamps and file order by default, so two builds of the same
 commit produce different bytes. That makes the release attestations weaker than
 they look — a verifier can check *who* built the jar but not that the source
-matches. The fix is usually two properties:
+matches. For Maven the fix is usually one property:
 
 ```xml
 <properties>
@@ -250,7 +313,30 @@ matches. The fix is usually two properties:
 ```
 
 `mvn artifact:check-buildplan` reports whether the project is configured
-correctly.
+correctly, and is what the job runs.
+
+Gradle has no equivalent report, so for Gradle the job builds the jars twice,
+from clean with the build cache off, and fails if the hashes differ. The fix:
+
+```groovy
+tasks.withType(AbstractArchiveTask).configureEach {
+  preserveFileTimestamps = false
+  reproducibleFileOrder = true
+}
+```
+
+### Versioning a Gradle build
+
+release-please has no Gradle type. Use `release-type: simple` with
+`"extra-files": ["gradle.properties"]`, and mark the version line. A
+`.properties` file has no end-of-line comments (`version=1.2.3 # …` makes the
+comment part of the version), so use the block form:
+
+```properties
+# x-release-please-start-version
+version=1.2.3
+# x-release-please-end
+```
 
 ## Dependency auditing
 
@@ -296,6 +382,13 @@ support) or hold the dependency back.
 **The test failure log says nothing useful.** A test that fails inside a forked
 JVM prints nothing to the console; the surefire XML is the only record. `ci.yml`
 uploads those reports with `if: always()` for exactly this.
+
+**Private repository without Advanced Security.** Every SARIF upload in
+`codequality.yml` and `audit.yml` fails with a 403. Each file's header says what
+to delete so the findings still fail the job and show in the log.
+
+**`mvn deploy` hangs or fails asking for a GPG passphrase.** `maven-gpg-plugin`
+is older than 3.2.0 and ignores `gpg.passphraseEnvName`.
 
 **`mvn deploy` fails with a 401.** Either `server-id` does not match the pom, or
 you are using your account password instead of a Central Portal user token.

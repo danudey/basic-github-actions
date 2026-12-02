@@ -26,6 +26,9 @@ name: CI
 #      tested is the usual source of "it does not run on 17".
 #   4. `DISTRIBUTION`. `temurin` is the usual choice. `graalvm` if the project
 #      builds a native image; `zulu` and `corretto` are also available.
+#   5. `JAVA_VERSION`, the single JDK the `reproducible` job builds with. The
+#      test matrix ignores it. Keep it equal to the release workflow's, since
+#      the point is to check the build the release makes.
 #
 # WHAT IT NEEDS
 #   - A Maven wrapper (`mvnw`) or Gradle wrapper (`gradlew`) committed, ideally.
@@ -56,6 +59,8 @@ env:
   BUILD_TOOL: "maven"
   WORKING_DIRECTORY: "."
   DISTRIBUTION: "temurin"
+  # Only the reproducible job reads this; the test job uses matrix.java.
+  JAVA_VERSION: "21"
 
 jobs:
   test:
@@ -163,12 +168,20 @@ jobs:
   # Reproducibility of the built jar. A jar embeds timestamps and file order
   # by default, so two builds of the same commit produce different bytes,
   # which makes the release attestations much weaker than they look: a
-  # verifier can check who built it but not that the source matches. Maven's
-  # `artifact:check-buildplan` reports whether the project is configured to
-  # avoid that.
+  # verifier can check who built it but not that the source matches, and the
+  # jar on Maven Central (built separately by release.yml) is not the one
+  # that was attested.
+  #
+  #   Maven   `artifact:check-buildplan` reports whether every plugin in the
+  #           build is configured to avoid that. Usually the fix is one
+  #           property, project.build.outputTimestamp.
+  #   Gradle  has no equivalent report, so this builds the jars twice, from
+  #           clean and with the build cache off, and compares the hashes.
+  #           The fix is preserveFileTimestamps = false and
+  #           reproducibleFileOrder = true on every AbstractArchiveTask.
   #
   # Delete this job if the project is not aiming at reproducible builds — but
-  # read it first, because the fix is usually two properties in the pom.
+  # read it first, because the fix is usually that small.
   #
   # Off until the project is configured for it: set the repository variable
   # REPRODUCIBLE_BUILD to `true` (Settings -> Secrets and variables ->
@@ -179,6 +192,7 @@ jobs:
     runs-on: ubuntu-latest
     defaults:
       run:
+        shell: bash
         working-directory: ${{ env.WORKING_DIRECTORY }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -187,9 +201,47 @@ jobs:
 
       - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
         with:
-          java-version: "21"
+          java-version: ${{ env.JAVA_VERSION }}
           distribution: ${{ env.DISTRIBUTION }}
-          cache: maven
+          cache: ${{ env.BUILD_TOOL }}
 
-      - name: Check the build plan
-        run: ./mvnw --batch-mode --no-transfer-progress artifact:check-buildplan
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        if: env.BUILD_TOOL == 'gradle'
+        with:
+          validate-wrappers: true
+
+      - name: Check the build is reproducible
+        run: |
+          set -euo pipefail
+          case "$BUILD_TOOL" in
+            maven)
+              if [ -x ./mvnw ]; then cmd="./mvnw"; else cmd="mvn"; fi
+              $cmd --batch-mode --no-transfer-progress artifact:check-buildplan
+              ;;
+            gradle)
+              if [ -x ./gradlew ]; then cmd="./gradlew"; else cmd="gradle"; fi
+              hashes() {
+                find . -path '*/build/libs/*.jar' -type f -print0 \
+                  | sort -z | xargs -0 -r sha256sum
+              }
+              $cmd --no-daemon --no-build-cache clean assemble -x test
+              hashes > "$RUNNER_TEMP/first.sha256"
+              # Zip timestamps have two-second resolution; make sure a
+              # timestamp that leaks into the jar would differ.
+              sleep 2
+              $cmd --no-daemon --no-build-cache clean assemble -x test
+              hashes > "$RUNNER_TEMP/second.sha256"
+              if [ ! -s "$RUNNER_TEMP/first.sha256" ]; then
+                echo "::error::No jars found under build/libs to compare." >&2
+                exit 1
+              fi
+              if ! diff "$RUNNER_TEMP/first.sha256" "$RUNNER_TEMP/second.sha256"; then
+                echo "::error::Two builds of the same commit produced different jars. Set preserveFileTimestamps = false and reproducibleFileOrder = true on tasks.withType(AbstractArchiveTask)." >&2
+                exit 1
+              fi
+              ;;
+            *)
+              echo "::error::BUILD_TOOL must be maven or gradle" >&2
+              exit 1
+              ;;
+          esac

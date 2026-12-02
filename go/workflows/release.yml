@@ -51,9 +51,11 @@ name: Release
 #   - Squash merging, with the pull request title as the commit subject:
 #       Settings -> General -> Pull Requests -> Default commit message
 #     release-please reads those subjects and nothing else.
-#   - A public repository, or GitHub Advanced Security, for the attestation
-#     steps. On a private repository without it, delete the two attest steps;
-#     the cosign bundle still works.
+#   - A public repository, or a private one on GitHub Enterprise Cloud, for
+#     the attestation steps; other plans get artifact attestations on public
+#     repositories only. Otherwise delete the two attest steps; the cosign
+#     bundle still works. Note that the cosign signature is recorded in the
+#     public Rekor transparency log, which names this repository.
 #   - No secrets. Everything is the workflow's own OIDC token.
 #
 # WHAT IT PRODUCES

@@ -8,9 +8,15 @@ name: fmt
 # to the branch fights the developer's editor and cannot work on a fork.
 #
 # WHAT TO CHANGE
-#   1. `CHECK_PATH`: which directory to format-check. Point it at your own
-#      source; running clang-format over vendored third-party code produces a
-#      diff you must not commit.
+#   1. `CHECK_PATH`: which directory to format-check, relative to the
+#      repository root. Point it at your own source; running clang-format
+#      over vendored third-party code produces a diff you must not commit.
+#      It must exist: the clang-format action quietly checks the whole
+#      repository, vendored code included, when the path is not a directory,
+#      so a guard step fails the job first instead. To check the whole
+#      repository on purpose, set it to `.` and add an `exclude-regex:`
+#      for the vendored and build directories (a `grep -E` regex matched
+#      against `./`-prefixed paths, such as `^\./(third_party|build)/`).
 #   2. `CLANG_FORMAT_VERSION`. Pin it. clang-format's output changes between
 #      major versions, so a floating version means CI and the developer's
 #      editor disagree about the same file and the check becomes noise. Keep
@@ -44,6 +50,7 @@ concurrency:
 
 env:
   # Your own source. Not the repository root if third-party code is vendored.
+  # Must be an existing directory; the job fails if it is not.
   CHECK_PATH: "src"
   CLANG_FORMAT_VERSION: "20"
 
@@ -59,13 +66,28 @@ jobs:
         # to reformat, and checking it out would only produce findings that
         # must be ignored.
 
+      # The action below falls back to checking every file in the repository
+      # when check-path is not a directory, printing only a warning. A typo
+      # or a renamed directory would then format-check vendored code, or pass
+      # on an empty tree. Fail loudly instead.
+      - name: Check that CHECK_PATH exists
+        run: |
+          if [ ! -d "${CHECK_PATH}" ]; then
+            echo "::error::CHECK_PATH '${CHECK_PATH}' is not a directory. Set it in fmt.yml to your own source directory."
+            exit 1
+          fi
+
       - name: clang-format
         uses: jidicula/clang-format-action@654a770daa28443dd111d133e4083e21c1075674 # v4.18.0
         with:
           clang-format-version: ${{ env.CLANG_FORMAT_VERSION }}
           check-path: ${{ env.CHECK_PATH }}
-          # Falls back to LLVM style if there is no .clang-format, rather than
-          # silently passing. Set to `file` explicitly once you have one.
+          # The action always runs with --style=file, so a committed
+          # .clang-format is what decides the style. fallback-style is only
+          # used for files with no .clang-format above them: LLVM checks them
+          # against LLVM style, where `none` would skip them and let the
+          # check pass on anything. Once .clang-format exists this has no
+          # effect, so there is nothing to change here.
           fallback-style: LLVM
 
       # Also check any other source roots. The action above takes one path, so

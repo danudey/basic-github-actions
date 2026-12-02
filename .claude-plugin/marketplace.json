@@ -1,0 +1,16 @@
+{
+  "name": "basic-github-actions",
+  "owner": {
+    "name": "danudey"
+  },
+  "metadata": {
+    "description": "GitHub Actions workflow templates, and a skill that installs them."
+  },
+  "plugins": [
+    {
+      "name": "basic-github-actions",
+      "source": "./",
+      "description": "The setup-ci skill: adds CI, lint, format, audit, release and Dependabot configuration to a repository, asking what you want and pinning actions at the version policy you choose."
+    }
+  ]
+}

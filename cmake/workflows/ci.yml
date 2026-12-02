@@ -30,6 +30,17 @@ name: CI
 #   4. `CTEST_ARGS`. `--output-on-failure` is essential; without it a failing
 #      test tells you only its name.
 #
+# WHY THE WINDOWS ROWS NEED A SETUP STEP
+#   Every row configures with Ninja, which is fast and the same everywhere,
+#   but Ninja does not know where Visual Studio keeps cl.exe. On a Windows
+#   runner the compiler is only on PATH inside a "Developer Command Prompt",
+#   so without one CMake either fails to find a compiler or quietly picks up
+#   a different one (the runner image has MinGW GCC and LLVM Clang on PATH).
+#   The msvc-dev-cmd step sets that environment up for the rest of the job,
+#   for the runner's own architecture, so a `windows-11-arm` row gets the
+#   arm64 compiler. The configure log should say "The CXX compiler
+#   identification is MSVC"; if it names anything else, this step is missing.
+#
 # WHAT IT NEEDS
 #   - A CMakeLists.txt with `enable_testing()` and some `add_test()` calls,
 #     or ctest has nothing to run and the test step passes vacuously.
@@ -97,7 +108,8 @@ jobs:
             build_type: Release
           # MSVC, which is a genuinely different compiler with different
           # warnings and a stricter template parser. `cc`/`cxx` are left
-          # unset so CMake picks the Visual Studio toolchain itself.
+          # unset: the "Set up MSVC" step below puts cl.exe on PATH, and
+          # CMake finds it there.
           - name: windows msvc (Release)
             runner: windows-latest
             build_type: Release
@@ -125,11 +137,21 @@ jobs:
           # Enough for a mid-sized C++ project's object files.
           max-size: 500M
 
+      # The Visual Studio developer environment: cl.exe, link.exe and the
+      # Windows SDK on PATH, INCLUDE and LIB. Without it Ninja cannot find
+      # MSVC at all. See "WHY THE WINDOWS ROWS NEED A SETUP STEP" above.
+      - name: Set up MSVC
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+        with:
+          arch: ${{ runner.arch == 'ARM64' && 'arm64' || 'x64' }}
+
       - name: Configure
         shell: bash
         env:
           CC: ${{ matrix.cc }}
           CXX: ${{ matrix.cxx }}
+          BUILD_TYPE: ${{ matrix.build_type }}
         run: |
           set -euo pipefail
           # CMAKE_ARGS unquoted on purpose: it is a space-separated
@@ -137,22 +159,27 @@ jobs:
           # shellcheck disable=SC2086
           cmake -S "${SOURCE_DIR}" -B build \
             -G Ninja \
-            -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} \
+            -DCMAKE_BUILD_TYPE="${BUILD_TYPE}" \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             -DBUILD_TESTING=ON \
             ${CMAKE_ARGS}
 
       - name: Build
-        run: cmake --build build --config ${{ matrix.build_type }} --parallel
+        shell: bash
+        env:
+          BUILD_TYPE: ${{ matrix.build_type }}
+        run: cmake --build build --config "${BUILD_TYPE}" --parallel
 
       - name: Test
         shell: bash
+        env:
+          BUILD_TYPE: ${{ matrix.build_type }}
         run: |
           # CTEST_ARGS unquoted on purpose: it is a space-separated argument
           # list, not a single argument.
           # shellcheck disable=SC2086
-          ctest --test-dir build --build-config ${{ matrix.build_type }} ${CTEST_ARGS}
+          ctest --test-dir build --build-config "${BUILD_TYPE}" ${CTEST_ARGS}
 
   # The job that finds the bugs a passing test suite hides. Each sanitizer
   # instruments the binary differently and they cannot all be combined:
@@ -190,19 +217,20 @@ jobs:
         env:
           CC: clang
           CXX: clang++
+          SANITIZER: ${{ matrix.sanitizer }}
         run: |
           set -euo pipefail
           # -O1 rather than -O0: the sanitizers need some optimisation to
           # produce usable stack traces, and -O0 makes the run much slower.
           # -fno-omit-frame-pointer is what makes those traces readable.
-          flags="-fsanitize=${{ matrix.sanitizer }} -fno-omit-frame-pointer -fno-sanitize-recover=all -g -O1"
+          flags="-fsanitize=${SANITIZER} -fno-omit-frame-pointer -fno-sanitize-recover=all -g -O1"
           # shellcheck disable=SC2086
           cmake -S "${SOURCE_DIR}" -B build \
             -G Ninja \
             -DCMAKE_BUILD_TYPE=RelWithDebInfo \
             -DCMAKE_C_FLAGS="${flags}" \
             -DCMAKE_CXX_FLAGS="${flags}" \
-            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=${{ matrix.sanitizer }}" \
+            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=${SANITIZER}" \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             -DBUILD_TESTING=ON \

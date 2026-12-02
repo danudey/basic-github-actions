@@ -20,7 +20,7 @@ that language's `updates:` entry to `dependabot.yml`. Rename these files
 | workflow | variable | what it is |
 |---|---|---|
 | all | `DOCKERFILE`, `BUILD_CONTEXT` | if not `./Dockerfile` and `.` |
-| `ci.yml` | `BUILD_ARGS` | newline-separated `KEY=value`; **never a secret** |
+| `ci.yml`, `release.yml`, `audit.yml` | `BUILD_ARGS` | newline-separated `KEY=value`, the same in all three; **never a secret** |
 | `audit.yml` | `IMAGE`, `TAG_TO_SCAN` | defaults to `ghcr.io/<owner>/<repo>:latest` |
 | `audit.yml` | `SEVERITY` | the floor that fails the build |
 | `release.yml` | `REGISTRY`, `IMAGE_NAME` | defaults to GHCR at `<owner>/<repo>` |
@@ -70,8 +70,13 @@ diverge, CI stops being a rehearsal for the release.
 |---|---|---|
 | BuildKit provenance (`mode=max`) | registry, beside the image | `docker buildx imagetools inspect` |
 | BuildKit SBOM | registry | same |
-| GitHub SLSA attestation | attestation store **and** registry | `gh attestation verify` |
+| GitHub SLSA attestation¹ | attestation store **and** registry | `gh attestation verify` |
 | cosign signature | registry | anyone with cosign, no GitHub account |
+
+¹ Public repositories on any plan; private and internal ones only on GitHub
+Enterprise Cloud. That is a plan requirement, not an Advanced Security one.
+Elsewhere, delete the attest step and `attestations: write`; the rest still
+works.
 
 `mode=max` records the whole build graph — every base image digest, every build
 argument, every intermediate stage — rather than just the final layer. It is the
@@ -208,6 +213,20 @@ before a compliance audit, where the unfixable ones have to be enumerated and
 accepted.
 
 The first run will fail if `release.yml` has never published. That is expected.
+
+## Private repositories
+
+Code scanning (the SARIF uploads in `codequality.yml` and `audit.yml`) needs a
+public repository or GitHub Advanced Security. Without it the uploads fail.
+Each file's `WHAT IT NEEDS` block lists the exact edits that turn its scans into
+plain log output instead; in `audit.yml` that includes removing
+`skip-setup-trivy` from the second trivy step, because the deleted SARIF step
+is what installed trivy.
+
+The GitHub attestation in `release.yml` is gated differently: on GitHub
+Enterprise Cloud, not on Advanced Security (see above). The keyless cosign
+signature works anywhere, but it is recorded in the public Rekor transparency
+log with the image name and repository identity in it.
 
 ## Things that will bite you
 

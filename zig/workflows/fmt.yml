@@ -12,7 +12,9 @@ name: fmt
 #      output changes between Zig releases, so two versions in one repository
 #      means the check and the developer's editor disagree.
 #   2. `EXCLUDE`, for vendored or generated Zig. `zig fmt` has no ignore file,
-#      so exclusions have to be passed as paths.
+#      so exclusions have to be passed as paths. `zig-pkg` is where Zig 0.16
+#      and later put fetched dependencies, next to build.zig; it is only
+#      there if someone committed it, but `zig fmt` walks into it if it is.
 #
 # WHAT IT NEEDS
 #   - Nothing. No secrets.
@@ -35,9 +37,9 @@ concurrency:
 
 env:
   WORKING_DIRECTORY: "."
-  ZIG_VERSION: "0.15.2"
+  ZIG_VERSION: "0.17.1"
   # Space-separated directories to leave alone. `zig fmt` has no ignore file.
-  EXCLUDE: "vendor deps zig-out .zig-cache"
+  EXCLUDE: "vendor deps zig-pkg zig-out .zig-cache"
 
 jobs:
   fmt:

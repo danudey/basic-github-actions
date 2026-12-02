@@ -15,16 +15,28 @@ Then in `release-please-config.json` set `release-type: simple` and point
 
 | workflow | variable | what it is |
 |---|---|---|
-| all | `SOURCE_DIR` | the directory holding `CMakeLists.txt` |
+| `ci.yml`, `codequality.yml`, `release.yml` | `SOURCE_DIR` | the directory holding `CMakeLists.txt` |
 | `ci.yml`, `codequality.yml`, `release.yml` | `CMAKE_ARGS` | the project's own options — **keep consistent across all three** |
 | `ci.yml` | `CTEST_ARGS` | `--output-on-failure` is essential |
-| `codequality.yml`, `fmt.yml` | `LINT_PATHS`, `CHECK_PATH` | **your own source only** |
+| `codequality.yml`, `fmt.yml` | `LINT_PATHS`, `CHECK_PATH` | **your own source only**, as directories relative to the repository root |
+| `codequality.yml` | `CPPCHECK_STD` | cppcheck's `--std`, one per language: `c++20`, or `c11 c++17` |
 | `fmt.yml` | `CLANG_FORMAT_VERSION` | pin it; output changes between majors |
 | `release.yml` | `BINARY_NAME` | the `add_executable` target name |
 
 `LINT_PATHS` and `CHECK_PATH` matter more than they look. Pointing either at the
 repository root when third-party code is vendored produces thousands of findings
 you cannot fix, and a check nobody can pass is a check people disable.
+
+Both are plain directories. `run-clang-tidy` takes regexes searched anywhere in
+a file's absolute path, so `codequality.yml` anchors `LINT_PATHS` at the
+checkout before passing it on (`src include` becomes
+`^/home/runner/work/repo/repo/(src/|include/)`); a bare `src` would also match
+`third_party/zlib/src/`. cppcheck gets the directories as they are.
+
+`CHECK_PATH` must exist. The clang-format action checks the whole repository
+when its path is not a directory, so `fmt.yml` fails before it gets that far.
+`audit.yml` has no `SOURCE_DIR` or path list: it scans the whole checkout,
+vendored code included, on purpose.
 
 ### Version stamping
 
@@ -234,6 +246,37 @@ starts cold, because GitHub's Actions cache is scoped per branch.
 
 **The release archive is empty.** No `install(TARGETS)` rules. See above.
 
+**The Windows row's configure log names GCC or Clang, or finds no compiler.**
+`ci.yml` builds with Ninja, which only finds MSVC inside a Visual Studio
+developer environment. The "Set up MSVC" step provides it on Windows rows; keep
+it. `release.yml` uses the Visual Studio generator on Windows and needs no such
+step.
+
 **MSVC fails on something GCC accepted.** Usually a missing `#include` that GCC
 pulled in transitively, or a template that MSVC's stricter two-phase lookup
 rejects. That is the row doing its job.
+
+## Maintenance
+
+Dependabot keeps the pinned actions current, but nothing in Dependabot
+updates the `manylinux_2_28` image digests in `release.yml`'s build matrix:
+they are `container:` values, not `uses:` lines. Without a refresh the
+release builds on an image that stops receiving security and compiler
+updates.
+
+In this library, the weekly `update-example-pins` workflow refreshes them
+with `.github/tools/refresh-image-digests.py`. In a repository you copied
+`release.yml` into, run the same script by hand every few months, or when a
+release needs a newer GCC:
+
+```sh
+python3 refresh-image-digests.py --min-age-days 7 .github/workflows/release.yml
+```
+
+It picks the newest dated tag (`2026.11.21-1`) at least that many days old
+and rewrites each line as `quay.io/pypa/manylinux_2_28_<arch>@sha256:… # <tag>`.
+Keep the digest rather than switching to `:latest`: a tag can be repointed,
+a digest cannot.
+
+`CPPCHECK_VERSION` in `codequality.yml` is a plain env value for the same
+reason, and is raised by hand from cppcheck's releases.

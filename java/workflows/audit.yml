@@ -40,6 +40,17 @@ name: audit
 #   - A public repository, or GitHub Advanced Security, for the SARIF uploads.
 #   - No secrets, unless you enable the dependency-check job.
 #
+# ON A PRIVATE REPOSITORY WITHOUT ADVANCED SECURITY
+#   Both "Upload to code scanning" steps fail with a 403. Then:
+#   - osv-scanner: delete its upload step, and replace the `--format=sarif`
+#     and `--output=osv-scanner.sarif` lines with `--format=table`, so the
+#     findings print to the log instead of to a file nobody reads.
+#   - trivy: delete the "Scan" step (the SARIF pass) and its upload step, and
+#     remove `skip-setup-trivy: true` from "Fail on findings", because the
+#     step that installed Trivy is gone. "Fail on findings" prints the table
+#     and is still the gate.
+#   - Drop `security-events: write` and `actions: read` from both jobs.
+#
 # WHAT IT PRODUCES
 #   - A failing check when a dependency has a known vulnerability at or above
 #     SEVERITY.
@@ -214,13 +225,21 @@ jobs:
   # dependency-check:
   #   name: owasp dependency-check
   #   runs-on: ubuntu-latest
+  #   # Maven only: dependency-check-maven is a Maven plugin. For Gradle, use
+  #   # the org.owasp.dependencycheck Gradle plugin's dependencyCheckAnalyze.
+  #   defaults:
+  #     run:
+  #       working-directory: ${{ env.WORKING_DIRECTORY }}
   #   steps:
   #     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+  #       with:
+  #         persist-credentials: false
   #     - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
   #       with:
-  #         java-version: "21"
-  #         distribution: temurin
+  #         java-version: ${{ env.JAVA_VERSION }}
+  #         distribution: ${{ env.DISTRIBUTION }}
   #         cache: maven
+  #         cache-dependency-path: ${{ env.WORKING_DIRECTORY }}/pom.xml
   #     # The NVD database is several gigabytes and changes slowly, so caching
   #     # it is what makes this job tolerable at all.
   #     - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -230,7 +249,8 @@ jobs:
   #         restore-keys: dependency-check-nvd-
   #     - name: Run dependency-check
   #       run: |
-  #         ./mvnw --batch-mode --no-transfer-progress \
+  #         mvn="./mvnw"; [ -x "$mvn" ] || mvn="mvn"
+  #         "$mvn" --batch-mode --no-transfer-progress \
   #           org.owasp:dependency-check-maven:check \
   #           -DnvdApiKey="${NVD_API_KEY}" \
   #           -DfailBuildOnCVSS=7

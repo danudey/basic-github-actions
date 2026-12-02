@@ -32,8 +32,19 @@ All three are the frozen-lockfile mode, so a lock file that no longer matches
 `package.json` fails rather than resolving something new.
 
 The publish in `release.yml` always uses `npm` regardless, because provenance is
-an npm registry feature. The manager only affects how dependencies are installed
-and the project is built.
+an npm registry feature. The manager affects how dependencies are installed, how
+the project is built, and how the tarball is packed: `pnpm pack` and Yarn 2+'s
+`yarn pack` rewrite a `workspace:` dependency into a real version range, and
+`npm pack` does not.
+
+### Yarn 2+ and Corepack
+
+The runners' global `yarn` is Yarn 1, and Node 25 and later no longer ship
+Corepack. For a Yarn project with a `.yarnrc.yml` or a `packageManager` field,
+every job that installs runs an "Enable Corepack" step first: it installs the
+Corepack named by `COREPACK_VERSION` with the runner's own Node and puts its
+`yarn` shim first on `PATH`, so the Yarn release the project names is the one
+that runs, on every Node in the matrix. A Yarn 1 project skips the step.
 
 ## The values to change
 
@@ -42,25 +53,35 @@ and the project is built.
 | all | `PACKAGE_MANAGER` | `npm`, `pnpm` or `yarn` |
 | all | `WORKING_DIRECTORY` | the directory holding `package.json` |
 | all | `PNPM_VERSION` | pnpm only |
+| all | `NODE_VERSION` | the Node for single-version jobs; in `ci.yml`, the newest entry in the matrix |
+| all | `COREPACK_VERSION` | Yarn 2+ only; see above |
 | `codequality.yml` | `LINT_PATHS` | what ESLint lints; `.` with a flat config |
 | `fmt.yml` | `FORMATTER` | `prettier` or `biome` — **not both** |
+| `fmt.yml` | `SORT_PACKAGE_JSON_VERSION` | the pinned `sort-package-json` |
 | `release.yml` | `REGISTRY_URL` | for a private or scoped registry |
 | `release.yml` | `NPM_TAG` | `latest`, or `next` for a prerelease line |
+| `release.yml` | `NPM_ACCESS` | `public`, `restricted`, or `""` to let `publishConfig.access` decide |
 
 ### The Node version matrix
 
 `ci.yml`'s `matrix.node` should match `engines.node` in `package.json`. Nothing
 checks that agreement, and a version in `engines` but not here is the usual
-source of "it does not work on Node 20".
+source of "it does not work on Node 22".
 
-Even-numbered Node releases are the LTS ones. Testing an odd release is only
-worth it if you intend to support it.
+The template tests 22, 24 and 26, the lines in support at the time of writing
+(`curl -s https://endoflife.date/api/nodejs.json` lists them). Even-numbered
+Node releases are the LTS ones. Testing an odd release is only worth it if you
+intend to support it. When the matrix changes, set `NODE_VERSION` in `ci.yml`
+to its newest entry: the coverage report and the `pack` job use it.
 
 ### Script names
 
-`ci.yml` runs `typecheck`, `build` and `test`. The first two use `--if-present`
-so a project without them still passes; `test` does not, because a repository
-with no test script should fail loudly rather than quietly.
+`ci.yml` runs `typecheck`, `build` and `test`. The first two are skipped when
+`package.json` has no such script, so a project without them still passes;
+`test` is not, because a repository with no test script should fail loudly
+rather than quietly. The skip is a lookup in `package.json` rather than
+`--if-present`, because pnpm and Yarn pass anything after the script name on
+to the script itself.
 
 If your scripts are named differently, change the step, not the script — the
 names in `package.json` are what contributors type locally.
@@ -158,8 +179,8 @@ generated files produces a diff on every regeneration.
 
 ### `"files"` in `package.json`
 
-`ci.yml`'s `pack` job exists because of this field. It packs the tarball npm
-would publish, lists its contents, and fails if there is almost nothing in it —
+`ci.yml`'s `pack` job exists because of this field. It packs the tarball that
+would be published, with the project's own package manager, lists its contents, and fails if there is almost nothing in it —
 which is what happens when `files` excludes the built output, or the build
 artefact was never generated. That package installs perfectly cleanly and then
 fails on import, and finding out at release time is the bad way.
@@ -198,21 +219,35 @@ commit produced the tarball, verifies it against Sigstore, and shows a "Built
 and signed on GitHub Actions" badge on the package page. It needs
 `id-token: write`, a public repository, and a public package.
 
-For a **scoped package**, add this or the publish fails as private:
+**Access.** The publish passes `--access "$NPM_ACCESS"`, `public` by default.
+A command-line flag beats `publishConfig.access`, so `NPM_ACCESS` wins; set it
+to `""` to let `publishConfig` decide. npm's own default for a **scoped
+package** is restricted, so with `""` a scoped public package needs:
 
 ```json
 { "publishConfig": { "access": "public" } }
 ```
 
+A **restricted** package (a paid npm organisation) cannot have provenance: npm
+refuses the publish. Set `NPM_ACCESS: "restricted"` and remove `--provenance`
+and `NPM_CONFIG_PROVENANCE` from the "Publish" step.
+
 ## Things that will bite you
 
-**The publish fails with a 404 on a scoped package.** Missing
-`publishConfig.access`. See above.
+**The publish fails with a 404 on a scoped package.** The package is being
+published as restricted: `NPM_ACCESS` is `""` and `publishConfig.access` is
+missing. See above.
 
-**Provenance is silently absent.** The npm bundled with Node 20 is old enough to
-lack it on some releases, which is why the publish job runs
-`npm install --global npm@<pinned version>` first. The version is pinned, not
-`@latest`, so a compromised npm release cannot reach the publish job unreviewed.
+**Trusted publishing fails with an authentication error.** It needs npm 11.5.1
+or later, and the npm bundled with Node 22 is 10.x, which is why the publish job
+runs `npm install --global npm@<pinned version>` first. The version is pinned,
+not `@latest`, so a compromised npm release cannot reach the publish job
+unreviewed. npm 12 needs Node `^22.22.2 || ^24.15.0 || >=26`; a bare major in
+`NODE_VERSION` resolves to its newest release, which satisfies that.
+
+**`yarn` is the wrong version, or "corepack: command not found".** A Yarn 2+
+project needs the "Enable Corepack" step; it is skipped when there is neither a
+`.yarnrc.yml` nor a `packageManager` field. Add the field.
 
 **`npm audit` fails permanently.** The gate in `audit.yml` deliberately audits
 production dependencies only (`--omit=dev`). A vulnerable dev dependency is a

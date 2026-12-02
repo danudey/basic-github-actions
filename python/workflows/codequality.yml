@@ -108,8 +108,9 @@ jobs:
           exit 1
 
   # Bandit, only if the project needs its own configuration rather than ruff's
-  # `S` rules. Uncomment the whole job and add `"S"` to ruff's ignore list so
-  # the two do not both report the same finding.
+  # `S` rules. Uncomment the whole job and remove `"S"` from `select` in
+  # `[tool.ruff.lint]`, so the two do not both report the same finding. The
+  # README beside this file says the same.
   #
   # bandit:
   #   name: bandit
@@ -120,6 +121,8 @@ jobs:
   #     actions: read
   #   steps:
   #     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+  #       with:
+  #         persist-credentials: false
   #     - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
   #     - name: Run bandit
   #       continue-on-error: true

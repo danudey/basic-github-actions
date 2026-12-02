@@ -52,12 +52,25 @@ name: codequality
 #       reports { sarif { required = true } }
 #     }
 #
+#   For Gradle's PMD job: the `pmd` plugin, and the de.aaschmid.cpd plugin
+#   for `cpdCheck`. Without the latter the job runs PMD alone and warns.
+#
 #   Plus a public repository, or GitHub Advanced Security on a private one,
 #   for the SARIF upload.
 #
+# ON A PRIVATE REPOSITORY WITHOUT ADVANCED SECURITY
+#   The "Upload to code scanning" step fails with a 403. Delete it, and the
+#   `security-events: write` and `actions: read` permissions with it.
+#   SpotBugs's `check` goal (or Gradle task) prints each finding to the log,
+#   and "Fail if SpotBugs found anything" still fails the job, so findings
+#   are not lost; they are just in the log rather than the Security tab.
+#   Change that step's message, which points at the Code scanning tab. The
+#   PMD job uploads nothing and needs no change.
+#
 # WHAT IT PRODUCES
 #   - Alerts under Security -> Code scanning, categorised as `spotbugs`.
-#   - PMD findings as job annotations and a failing check.
+#   - PMD and CPD findings in the log and a failing check, with the XML
+#     reports kept as an artifact.
 
 on:
   push:
@@ -194,8 +207,8 @@ jobs:
         with:
           validate-wrappers: true
 
-      # PMD does not emit SARIF, so its findings arrive as annotations and a
-      # failing check rather than as code scanning alerts. `pmd:check` fails
+      # PMD is not wired to code scanning here, so its findings arrive in the
+      # log, the report artifact and a failing check rather than as alerts. `pmd:check` fails
       # on a violation; `pmd:pmd` only reports.
       #
       # `cpd-check` is the copy-paste detector, and is usually the more
@@ -213,7 +226,17 @@ jobs:
               ;;
             gradle)
               if [ -x ./gradlew ]; then cmd="./gradlew"; else cmd="gradle"; fi
-              $cmd --no-daemon pmdMain cpdCheck || $cmd --no-daemon pmdMain
+              # cpdCheck comes from the de.aaschmid.cpd plugin, not from
+              # Gradle. Run it when it exists, and warn when it does not,
+              # rather than letting a missing task and a real duplication
+              # finding look the same. --continue so a PMD failure does not
+              # hide the CPD result, or the other way round.
+              if $cmd --no-daemon -q tasks --all | grep -Eq '(^|:)cpdCheck( |$)'; then
+                $cmd --no-daemon --continue pmdMain cpdCheck
+              else
+                echo "::warning::No cpdCheck task; apply the de.aaschmid.cpd plugin for copy-paste detection. Running PMD only."
+                $cmd --no-daemon pmdMain
+              fi
               ;;
           esac
 

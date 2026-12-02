@@ -15,11 +15,16 @@ name: fmt
 #      Markdown and YAML, with a choice of formatter underneath
 #      (google-java-format, palantir, eclipse). The README beside this file
 #      has a starting configuration for both build tools.
+#   4. `SORTPOM_ARGS` on the "pom is sorted" step, if the project wants a
+#      different pom order. Only used when Spotless does not format the pom;
+#      when it does, put the same options in Spotless's <sortPom> instead.
 #
 # WHAT IT NEEDS
 #   - The Spotless plugin in pom.xml or build.gradle. Without it,
 #     `spotless:check` fails with "no plugin found", which is a confusing way
 #     to learn that formatting is not configured.
+#   - For the "pom is sorted" step, nothing: it fetches sortpom on demand,
+#     and stands down when Spotless's <sortPom> already owns the pom.
 #   - Nothing else. No secrets.
 #
 # WHAT IT PRODUCES
@@ -97,21 +102,39 @@ jobs:
       # The pom's own tidiness. A pom that has been appended to for years —
       # dependencies in no order, properties scattered, plugin versions
       # inline rather than in pluginManagement — produces a merge conflict on
-      # every dependency bump. Spotless can format the XML itself; this step
-      # is the stronger check that the dependency list is sorted, and it is
-      # Maven-only.
+      # every dependency bump. Maven-only.
+      #
+      # Spotless and sortpom must not both own the pom. Spotless's <sortPom>
+      # step is sortpom underneath, but with different defaults (Spotless
+      # writes <foo/>, sortpom's own plugin <foo></foo>), so each would fail
+      # on a pom the other just wrote. This step therefore stands down when
+      # pom.xml configures Spotless's <sortPom>, and the Spotless step above
+      # is the check. Otherwise it runs sortpom directly, with
+      # SORTPOM_ARGS matching Spotless's defaults so that adding Spotless's
+      # <sortPom> later changes nothing, plus sorted dependencies, which is
+      # the part that prevents the merge conflicts.
       #
       # Delete it if the project does not want the discipline; the sort order
       # is arbitrary, and the value is only in having one.
       - name: pom is sorted
         if: env.BUILD_TOOL == 'maven'
+        env:
+          SORTPOM_ARGS: >-
+            -Dsort.expandEmptyElements=false
+            -Dsort.sortDependencies=groupId,artifactId
         run: |
           set -euo pipefail
+          if grep -Eq '<sortPom[[:space:]/>]' pom.xml; then
+            echo "pom.xml configures Spotless's <sortPom>; the Spotless step checked it."
+            exit 0
+          fi
           if [ -x ./mvnw ]; then cmd="./mvnw"; else cmd="mvn"; fi
-          if ! $cmd --batch-mode --no-transfer-progress \
-              com.github.ekryd.sortpom:sortpom-maven-plugin:verify \
-              -Dsort.verifyFail=stop -Dsort.createBackupFile=false; then
-            echo "::error::pom.xml is not sorted. Run: ./mvnw sortpom:sort"
+          plugin="com.github.ekryd.sortpom:sortpom-maven-plugin"
+          # SORTPOM_ARGS is deliberately unquoted: it is several arguments.
+          # shellcheck disable=SC2086
+          if ! $cmd --batch-mode --no-transfer-progress "$plugin:verify" \
+              $SORTPOM_ARGS -Dsort.verifyFail=stop -Dsort.createBackupFile=false; then
+            echo "::error::pom.xml is not sorted. Run: $cmd $plugin:sort $SORTPOM_ARGS -Dsort.createBackupFile=false"
             exit 1
           fi
 

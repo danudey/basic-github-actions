@@ -50,11 +50,22 @@ name: Release
 #      replace the login step's credentials with a `DOCKERHUB_TOKEN` secret —
 #      Docker Hub has no OIDC equivalent, so that one does need a secret.
 #   2. `DOCKERFILE` and `BUILD_CONTEXT`.
-#   3. The `platform` matrix. Keep it identical to the one in ci.yml, or CI
+#   3. `BUILD_ARGS`, the same values as in ci.yml, so the release builds
+#      what CI tested. Never put a secret in one: build args are recorded in
+#      the image history and, with `mode=max`, in the provenance. To feed a
+#      version `ARG` from the release, add it to the build step's
+#      `build-args:` instead, below `${{ env.BUILD_ARGS }}`, as
+#      `VERSION=${{ needs.release-please.outputs.version }}`: a workflow-level
+#      `env:` cannot read `needs`.
+#   4. The `platform` matrix. Keep it identical to the one in ci.yml, or CI
 #      stops being a rehearsal for the release.
-#   4. The `tags` in the metadata step, if you want a different tagging
-#      scheme. As written a release of 1.2.3 publishes `1.2.3`, `1.2`, `1`
-#      and `latest`, which is what most consumers expect.
+#   5. The `tags` in the manifest job's "Tags" step, if you want a different
+#      tagging scheme. As written a release of 1.2.3 publishes `1.2.3`,
+#      `1.2`, `1` and `latest`, which is what most consumers expect. Any
+#      scheme works: the digest is read back through whichever tag comes
+#      first, not through `latest`. Keep the `{{version}}` line in the build
+#      job's "Image metadata" step either way; it is what sets the image's
+#      version label.
 #
 # WHAT IT NEEDS
 #   - release-please-config.json and .release-please-manifest.json at the
@@ -63,9 +74,17 @@ name: Release
 #       Settings -> General -> Pull Requests -> Default commit message
 #   - No secrets for GHCR: `secrets.GITHUB_TOKEN` with `packages: write` is
 #     enough, and is scoped to this repository.
-#   - A public repository, or GitHub Advanced Security, for the GitHub
-#     attestation step. The BuildKit attestations and the cosign signature
-#     work either way.
+#   - For the GitHub attestation step, a public repository, or a private or
+#     internal one on GitHub Enterprise Cloud. This is a plan requirement, not
+#     an Advanced Security one: GHAS on GitHub Team does not unlock it. On any
+#     other private repository, delete "Attest the build provenance" and
+#     `attestations: write` from the manifest job. The BuildKit provenance
+#     and SBOM and the cosign signature work either way.
+#   - On a private repository, know that the keyless cosign signature is
+#     recorded in the public Rekor transparency log, image name and
+#     repository identity included. Delete the cosign installer and "Sign the
+#     manifest" if that is not acceptable; drop `id-token: write` too if the
+#     attestation step has also gone.
 #
 # WHAT IT PRODUCES
 #   - A tagged GitHub release, and a multi-arch image in GHCR with the
@@ -84,6 +103,8 @@ env:
   IMAGE_NAME: ${{ github.repository }}
   DOCKERFILE: "./Dockerfile"
   BUILD_CONTEXT: "."
+  # Newline-separated `KEY=value` pairs, as in ci.yml. Not for secrets.
+  BUILD_ARGS: ""
 
 jobs:
   release-please:
@@ -110,11 +131,10 @@ jobs:
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
-      # Pushing to GHCR.
+      # Pushing to GHCR. Nothing else: the per-platform images are neither
+      # signed nor attested; the manifest job does both, over the digest of
+      # the multi-arch manifest, so only it needs the OIDC token.
       packages: write
-      # The OIDC token the attestation and the signature are bound to.
-      id-token: write
-      attestations: write
     strategy:
       fail-fast: false
       matrix:
@@ -131,12 +151,14 @@ jobs:
 
       - name: Normalise the image reference
         id: ref
+        env:
+          PLATFORM: ${{ matrix.platform }}
         run: |
           set -euo pipefail
           # GHCR requires a lower-case path; repository names may not be.
           echo "image=$(echo "${REGISTRY}/${IMAGE_NAME}" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
           # A filesystem-safe form of the platform, for the artifact name.
-          echo "slug=$(echo "${{ matrix.platform }}" | tr '/' '-')" >> "$GITHUB_OUTPUT"
+          echo "slug=$(echo "${PLATFORM}" | tr '/' '-')" >> "$GITHUB_OUTPUT"
 
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
 
@@ -148,14 +170,19 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # Labels only. The tags are applied by the manifest job, because a
-      # per-platform build must not claim a tag — the second platform to
-      # finish would overwrite the first.
+      # Labels and annotations only. The tags are applied by the manifest
+      # job, because a per-platform build must not claim a tag — the second
+      # platform to finish would overwrite the first. The `tags:` input is
+      # still needed: the action takes `org.opencontainers.image.version`
+      # from it, and without one it falls back to the branch name, so every
+      # release would be labelled `main`. The tags output is never pushed.
       - name: Image metadata
         id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ${{ steps.ref.outputs.image }}
+          tags: |
+            type=semver,pattern={{version}},value=${{ needs.release-please.outputs.tag_name }}
 
       - name: Build and push by digest
         id: build
@@ -164,6 +191,7 @@ jobs:
           context: ${{ env.BUILD_CONTEXT }}
           file: ${{ env.DOCKERFILE }}
           platforms: ${{ matrix.platform }}
+          build-args: ${{ env.BUILD_ARGS }}
           labels: ${{ steps.meta.outputs.labels }}
           annotations: ${{ steps.meta.outputs.annotations }}
           # `push-by-digest` publishes the image with no tag at all. The
@@ -208,8 +236,11 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      # Pushing the manifest, and the attestation and signature beside it.
       packages: write
+      # The OIDC token the attestation and the signature are bound to.
       id-token: write
+      # Writing to the repository's attestation store.
       attestations: write
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -257,9 +288,16 @@ jobs:
           # One `-t` per tag from the metadata step, and one source reference
           # per platform digest.
           tags=()
+          first_tag=""
           while IFS= read -r tag; do
-            [ -n "$tag" ] && tags+=("-t" "$tag")
+            [ -n "$tag" ] || continue
+            tags+=("-t" "$tag")
+            first_tag="${first_tag:-$tag}"
           done <<< "$TAGS"
+          if [ -z "$first_tag" ]; then
+            echo "::error::The Tags step produced no tags."
+            exit 1
+          fi
 
           sources=()
           for f in /tmp/digests/*; do
@@ -271,7 +309,10 @@ jobs:
 
           # The digest of the manifest list itself. This, not a tag, is what
           # gets signed and attested: a tag can be moved, a digest cannot.
-          digest=$(docker buildx imagetools inspect "${image}:latest" \
+          # Read back through a tag this step has just pushed (the first one,
+          # usually the full version), not `latest`, which a tagging scheme
+          # may leave out.
+          digest=$(docker buildx imagetools inspect "${first_tag}" \
             --format '{{ json .Manifest.Digest }}' | tr -d '"')
           echo "digest=${digest}" >> "$GITHUB_OUTPUT"
           echo "Manifest digest: ${digest}"

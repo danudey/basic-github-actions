@@ -13,11 +13,9 @@ name: codequality
 #
 # WHAT THIS WORKFLOW DOES INSTEAD
 #   1. Builds with the compiler's own diagnostics as errors, in every
-#      optimisation mode. In Zig this is most of the linting.
-#   2. Runs the test suite under the `-fsanitize-thread` and
-#      `--debug-incremental` checks the compiler offers, where the release
-#      supports them.
-#   3. Runs zlint, a third-party Zig linter, if the project opts in. It is
+#      optimisation mode. In Zig this is most of the linting. Running the
+#      tests is ci.yml's job, not this one's.
+#   2. Runs zlint, a third-party Zig linter, if the project opts in. It is
 #      young and its rule set moves, which is why it is off by default and
 #      why the job is allowed to fail rather than block a pull request.
 #
@@ -28,11 +26,15 @@ name: codequality
 # WHAT TO CHANGE
 #   1. `ZIG_VERSION`. Keep it equal to the one in ci.yml.
 #   2. `ZLINT`: "true" to enable the third-party linter.
-#   3. `WORKING_DIRECTORY`, if build.zig is not at the repository root.
+#   3. `ZLINT_VERSION`, a release tag from
+#      https://github.com/DonIsaac/zlint/releases. It must be a release, not
+#      just a tag: the job downloads the prebuilt binary attached to it. zlint
+#      is 0.x, so a minor bump can add or change rules.
+#   4. `WORKING_DIRECTORY`, if build.zig is not at the repository root.
 #
 # WHAT IT NEEDS
 #   - Nothing. No secrets, and no Advanced Security: nothing here produces
-#     SARIF, because neither tool emits it.
+#     SARIF. zlint writes GitHub annotations instead.
 #
 # WHAT IT PRODUCES
 #   - A status check per optimisation mode, and an advisory zlint check.
@@ -54,10 +56,10 @@ concurrency:
 
 env:
   WORKING_DIRECTORY: "."
-  ZIG_VERSION: "0.15.2"
+  ZIG_VERSION: "0.17.1"
   # Third-party linter. Young, and its rules move between releases.
   ZLINT: "false"
-  ZLINT_VERSION: "v0.7.7"
+  ZLINT_VERSION: "v0.10.0"
 
 jobs:
   # The compiler as the linter. `-Dno-bin` skips the link step, so this is a
@@ -82,18 +84,24 @@ jobs:
         with:
           version: ${{ env.ZIG_VERSION }}
           use-cache: true
+          # One cache per matrix row. setup-zig keys the cache on the job
+          # name, the Zig version and the runner, so without this the four
+          # rows overwrite each other's cache.
+          cache-key: ${{ matrix.optimize }}
 
       # Analysis without codegen where build.zig supports it, falling back to
       # a full build. `-Dno-bin` is a convention rather than a compiler flag,
       # so a build.zig that does not define it will simply reject it.
       - name: Analyse
+        env:
+          OPTIMIZE: ${{ matrix.optimize }}
         run: |
           set -euo pipefail
-          if zig build -Dno-bin -Doptimize=${{ matrix.optimize }} --summary all 2>/dev/null; then
+          if zig build -Dno-bin -Doptimize="$OPTIMIZE" --summary all 2>/dev/null; then
             echo "analysed with -Dno-bin"
           else
             echo "build.zig does not define -Dno-bin; doing a full build instead"
-            zig build -Doptimize=${{ matrix.optimize }} --summary all
+            zig build -Doptimize="$OPTIMIZE" --summary all
           fi
 
   zlint:
@@ -123,15 +131,19 @@ jobs:
         run: |
           set -euo pipefail
           # Downloaded from the release page rather than built from source,
-          # which would take longer than the lint itself.
+          # which would take longer than the lint itself. Release assets are
+          # named zlint-<os>-<arch>; this runner is x86-64 Linux. Saved to
+          # the runner's temp directory so the lint does not see it.
           gh release download "${ZLINT_VERSION}" \
             --repo DonIsaac/zlint \
-            --pattern 'zlint-x86_64-linux' \
-            --output zlint
-          chmod +x zlint
-          # Rules are configured in .zlint.json; without one you get the
-          # default set.
-          ./zlint --deny-warnings
+            --pattern 'zlint-linux-x86_64' \
+            --output "${RUNNER_TEMP}/zlint"
+          chmod +x "${RUNNER_TEMP}/zlint"
+          "${RUNNER_TEMP}/zlint" --version
+          # Rules are configured in zlint.json next to build.zig; without one
+          # you get the default set. `--format github` turns each finding into
+          # an annotation on the pull request.
+          "${RUNNER_TEMP}/zlint" --deny-warnings --format github
 
       - name: Skipped
         if: env.ZLINT != 'true'

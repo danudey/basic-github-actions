@@ -18,6 +18,13 @@ name: fmt
 #   4. The `.prettierignore` or `biome.json` `ignore` list, for generated
 #      files. A formatter that reformats generated output produces a diff on
 #      every regeneration.
+#   5. `SORT_PACKAGE_JSON_VERSION`: the sort-package-json the "package.json
+#      is tidy" step runs. It is fetched for the run rather than installed
+#      from the lock file, so it is pinned here; a new release that sorts a
+#      key differently should arrive as a reviewed change to this line, not
+#      as a red build on somebody's unrelated pull request.
+#   6. `COREPACK_VERSION`, Yarn 2+ only: the Corepack that provides `yarn`,
+#      since Node 25 and later no longer ship it. Ignored otherwise.
 #
 # WHAT IT NEEDS
 #   - The formatter as a devDependency, so the version here is the version
@@ -46,9 +53,16 @@ env:
   PACKAGE_MANAGER: "pnpm"
   WORKING_DIRECTORY: "."
   PNPM_VERSION: "10"
-  NODE_VERSION: "24"
+  NODE_VERSION: "26"
   # prettier | biome
   FORMATTER: "prettier"
+  # Exact version, for `npx` in the "package.json is tidy" step.
+  SORT_PACKAGE_JSON_VERSION: "4.1.0"
+  # Yarn 2+ only: the Corepack that provides `yarn`. Exact version, see
+  # the "Enable Corepack" step.
+  COREPACK_VERSION: "0.36.0"
+  # Corepack otherwise asks before downloading the Yarn release.
+  COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
 
 jobs:
   fmt:
@@ -67,6 +81,26 @@ jobs:
         if: env.PACKAGE_MANAGER == 'pnpm'
         with:
           version: ${{ env.PNPM_VERSION }}
+
+      # Yarn 2+ ("Berry") is delivered by Corepack, which Node stopped
+      # bundling at 25, and the runner's global `yarn` is Yarn 1. So a pinned
+      # Corepack is installed with the runner's own Node (22 on every hosted
+      # image, which its `engines` admits), and its `yarn` shim is put
+      # first on PATH. It runs before setup-node because setup-node's Yarn
+      # cache already calls `yarn`. A Yarn 1 project (no .yarnrc.yml, no
+      # packageManager field) skips it and keeps the runner's Yarn 1.
+      - name: Enable Corepack
+        if: env.PACKAGE_MANAGER == 'yarn'
+        run: | # zizmor: ignore[adhoc-packages] exact version, from COREPACK_VERSION
+          set -euo pipefail
+          if [ ! -f .yarnrc.yml ] && ! grep -q '"packageManager"' package.json; then
+            echo "Yarn 1 project: using the runner's yarn."
+            exit 0
+          fi
+          npm install --prefix "${RUNNER_TEMP}/corepack" --no-audit --no-fund "corepack@${COREPACK_VERSION}"
+          "${RUNNER_TEMP}/corepack/node_modules/.bin/corepack" enable \
+            --install-directory "${RUNNER_TEMP}/corepack-bin" yarn
+          echo "${RUNNER_TEMP}/corepack-bin" >> "$GITHUB_PATH"
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -119,15 +153,16 @@ jobs:
           fi
           echo "lock file: clean"
 
-      # package.json's own formatting and field order. `npx sort-package-json
+      # package.json's own formatting and field order. `sort-package-json
       # --check` is the least controversial way to stop the file becoming a
       # pile of appended keys. Delete this step if it is more discipline than
       # the project wants.
       - name: package.json is tidy
         run: |
           set -euo pipefail
-          if ! npx --yes sort-package-json --check; then
-            echo "::error::package.json keys are out of order. Run: npx sort-package-json"
+          spj="sort-package-json@${SORT_PACKAGE_JSON_VERSION}"
+          if ! npx --yes "$spj" --check; then
+            echo "::error::package.json keys are out of order. Run: npx $spj"
             exit 1
           fi
 

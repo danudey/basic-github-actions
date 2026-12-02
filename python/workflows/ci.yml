@@ -20,8 +20,25 @@ name: CI
 #      match `requires-python` in pyproject.toml. Nothing checks that
 #      agreement for you, and a version listed there but not tested here is
 #      the usual source of "it does not work on 3.9".
-#   4. `TEST_COMMAND` and `TYPECHECK_COMMAND`, if the project does not use
-#      pytest and mypy.
+#   4. `COVERAGE_PYTHON`: the newest version in the `python` matrix, which
+#      is the run whose coverage report is kept. Raise it whenever you add a
+#      newer version to the matrix; a value that matches no matrix entry
+#      quietly keeps no report at all. `COVERAGE_OS` likewise, if
+#      ubuntu-latest is removed from the `os` matrix. (A matrix cannot read
+#      env values, so the two have to be kept in step by hand.)
+#   5. `TEST_COMMAND` and `TYPECHECK_COMMAND`, if the project does not use
+#      pytest and mypy. The default `TEST_COMMAND` passes `--cov`, which
+#      pytest rejects ("unrecognized arguments: --cov") unless `pytest-cov`
+#      is in the dev dependencies. Without it, either add it or set
+#      `TEST_COMMAND` to "pytest -v" and delete the "Keep the coverage
+#      report" step, which has nothing to keep.
+#   6. `IMPORT_NAME`: the name you `import`, if it is not the repository
+#      name with `-` turned into `_`. A project called `my-tool` whose code
+#      is `import mytool` sets it to "mytool".
+#   7. `POETRY_GROUPS` (Poetry only): the dependency groups to install, as
+#      `poetry install --with` takes them. Poetry fails with "Group(s) not
+#      found" if a named group does not exist, so set it to the project's
+#      own group names, or to "" for a project with no groups at all.
 #
 # WHAT IT NEEDS
 #   - A committed lock file (uv.lock or poetry.lock) for the run to be
@@ -36,8 +53,8 @@ name: CI
 # A NOTE ON ARCHITECTURES
 #   For pure-Python code the operating system matrix below is the whole story.
 #   If the project ships a compiled extension module, the architecture matrix
-#   that matters is the wheel matrix, and that lives in release.yml under
-#   cibuildwheel.
+#   that matters is the wheel matrix, and that lives under cibuildwheel in
+#   release-binary-wheels.yml.
 
 on:
   push:
@@ -60,6 +77,16 @@ env:
   # "-r requirements-dev.txt".
   PIP_INSTALL: '-e .[dev]'
   POETRY_VERSION: "2.2.1"
+  # Only used when PACKAGE_MANAGER is poetry. Comma-separated; "" for none.
+  POETRY_GROUPS: "dev"
+  # The module the import check imports. Empty means the repository name
+  # with - replaced by _.
+  IMPORT_NAME: ""
+  # The run that keeps its coverage report: the newest Python in the matrix
+  # below, on Linux. Keep COVERAGE_PYTHON equal to the last `python` entry.
+  COVERAGE_OS: "ubuntu-latest"
+  COVERAGE_PYTHON: "3.13"
+  # --cov needs pytest-cov in the dev dependencies; see WHAT TO CHANGE.
   TEST_COMMAND: "pytest -v --cov --cov-report=xml --cov-report=term-missing"
   TYPECHECK_COMMAND: "mypy ."
 
@@ -80,6 +107,7 @@ jobs:
           - ubuntu-24.04-arm
           - macos-latest
           - windows-latest
+        # The last entry is the newest; COVERAGE_PYTHON above has to match it.
         python: ["3.11", "3.12", "3.13"]
         # The oldest and newest supported versions are where the interesting
         # failures are, so the full matrix only runs on Linux and the other
@@ -122,6 +150,8 @@ jobs:
       # runs a command inside the resulting environment. $RUN is exported to
       # every later step through $GITHUB_ENV.
       - name: Install the project
+        env:
+          MATRIX_PYTHON: ${{ matrix.python }}
         run: |
           set -euo pipefail
           case "$PACKAGE_MANAGER" in
@@ -133,9 +163,12 @@ jobs:
               echo "RUN=uv run --frozen" >> "$GITHUB_ENV"
               ;;
             poetry)
-              poetry env use "${{ matrix.python }}"
+              poetry env use "$MATRIX_PYTHON"
               poetry check --lock
-              poetry install --with dev --all-extras --no-interaction
+              # --with fails on a group the project does not define, so it
+              # is only passed when POETRY_GROUPS names some.
+              poetry install ${POETRY_GROUPS:+--with "$POETRY_GROUPS"} \
+                --all-extras --no-interaction
               echo "RUN=poetry run" >> "$GITHUB_ENV"
               ;;
             pip)
@@ -150,24 +183,41 @@ jobs:
               ;;
           esac
 
-      # Proves the package actually imports from an installed location rather
-      # than only from the source tree. Catches a missing package in the
-      # wheel, and a module that only resolves because the working directory
-      # happens to be on sys.path.
+      # Imports the package in the environment just installed, before any
+      # test runs. Catches a runtime dependency missing from pyproject.toml
+      # (the tests' own dev dependencies often hide it), an import-time error
+      # on one Python version or platform, and a wrong package name, with a
+      # one-line answer instead of a wall of test collection errors.
+      # PYTHONSAFEPATH keeps the working directory off sys.path, so the module
+      # has to come from the environment rather than resolving only because
+      # the source tree happens to be the current directory. Whether the
+      # built wheel contains the package is the build job's check, below.
       - name: Import check
-        run: $RUN python -c "import sys; print(sys.version)"
+        env:
+          PYTHONSAFEPATH: "1"
+        run: |
+          set -euo pipefail
+          repo="${GITHUB_REPOSITORY#*/}"
+          name="${IMPORT_NAME:-${repo//-/_}}"
+          $RUN python -c 'import importlib, sys; m = importlib.import_module(sys.argv[1]); print(m.__name__, "from", getattr(m, "__file__", None), "on", sys.version)' "$name"
 
+      # TEST_COMMAND and TYPECHECK_COMMAND are left unquoted on purpose, so
+      # the shell splits them into a command and its arguments.
       - name: Test
-        run: $RUN ${{ env.TEST_COMMAND }}
+        run: |
+          # shellcheck disable=SC2086
+          $RUN $TEST_COMMAND
 
       # A type check is not a lint: it finds real defects, and it belongs with
       # the tests rather than in codequality.yml, because its answer depends
       # on the Python version being checked.
       - name: Type check
-        run: $RUN ${{ env.TYPECHECK_COMMAND }}
+        run: |
+          # shellcheck disable=SC2086
+          $RUN $TYPECHECK_COMMAND
 
       - name: Keep the coverage report
-        if: matrix.os == 'ubuntu-latest' && matrix.python == '3.13'
+        if: matrix.os == env.COVERAGE_OS && matrix.python == env.COVERAGE_PYTHON
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage

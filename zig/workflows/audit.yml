@@ -34,13 +34,19 @@ name: audit
 #
 # WHAT IT NEEDS
 #   - A public repository, or GitHub Advanced Security, for the SARIF upload
-#     in the `vendored` job.
+#     in the `vendored` job. On a private repository without it, the upload
+#     fails. Keep the scan and read its findings in the job log instead:
+#     change the Trivy step's `format` to `table` and delete its `output`
+#     line, delete the "Upload to code scanning" step, and drop
+#     `security-events: write` and `actions: read` from the job's
+#     permissions.
 #   - No secrets.
 #
 # WHAT IT PRODUCES
 #   - A failing check when a dependency is unhashed or no longer fetchable.
 #   - Alerts under Security -> Code scanning for anything found in vendored
-#     third-party source.
+#     third-party source, or, with the private-repository change above, a
+#     table of them in the `vendored` job's log.
 
 on:
   pull_request:
@@ -60,7 +66,7 @@ concurrency:
 
 env:
   WORKING_DIRECTORY: "."
-  ZIG_VERSION: "0.15.2"
+  ZIG_VERSION: "0.17.1"
 
 jobs:
   dependencies:
@@ -121,9 +127,16 @@ jobs:
       - name: Dependencies still resolve
         run: |
           set -euo pipefail
-          # An empty global cache, so this genuinely re-fetches rather than
-          # reading what an earlier run left behind.
-          if ! zig build --fetch --global-cache-dir "$(mktemp -d)"; then
+          # An empty global cache and an empty package directory, so this
+          # genuinely re-fetches rather than reading what an earlier run, or a
+          # committed zig-pkg/, left behind. Since Zig 0.16 `zig build` fetches
+          # into zig-pkg/ next to build.zig as well as the global cache. Both
+          # are set through the environment: 0.17's `zig build` rejects the
+          # old `--global-cache-dir` flag.
+          ZIG_GLOBAL_CACHE_DIR="$(mktemp -d)"
+          ZIG_LOCAL_PKG_DIR="$(mktemp -d)"
+          export ZIG_GLOBAL_CACHE_DIR ZIG_LOCAL_PKG_DIR
+          if ! zig build --fetch; then
             echo "::error::A dependency in build.zig.zon could not be fetched. Something upstream has moved or been deleted."
             exit 1
           fi

@@ -22,6 +22,7 @@ worth having.
 | all | `ZIG_VERSION` | **keep identical across all five files** |
 | `fmt.yml` | `EXCLUDE` | directories `zig fmt` should not touch |
 | `codequality.yml` | `ZLINT` | `"true"` to enable the third-party linter |
+| `codequality.yml` | `ZLINT_VERSION` | a zlint **release** tag; the job downloads its prebuilt binary |
 | `release.yml` | `BINARY_NAME` | the `addExecutable` name |
 | `release.yml` | `OPTIMIZE` | `ReleaseSafe`, `ReleaseFast` or `ReleaseSmall` |
 
@@ -138,7 +139,10 @@ compiler as the linter".
 **zlint** is a third-party Zig linter, off by default (`ZLINT: "false"`) and
 `continue-on-error: true` when enabled. It is young and its rules move between
 releases, so a new rule should not turn `main` red on its own. Turn it on and
-see if you like it.
+see if you like it. `ZLINT_VERSION` must name a GitHub *release* (the job
+downloads the `zlint-linux-x86_64` binary attached to it), not just a tag.
+Rules go in `zlint.json` next to `build.zig`; findings arrive as annotations
+on the pull request.
 
 **The honest summary:** for a Zig project, `ci.yml`'s four-optimisation-mode
 matrix and a good test suite do the work a linter does elsewhere. That is where
@@ -164,7 +168,9 @@ dependency gets a new release.
 4. **Vendored C source**, against Trivy's filesystem scan. This part does work:
    Trivy fingerprints bundled libraries from their own headers, so it finds a
    vendored zlib with no manifest at all. If the project vendors C, this is the
-   job that matters most.
+   job that matters most. It uploads SARIF to code scanning; on a private
+   repository without Advanced Security, the header of `audit.yml` says how to
+   switch it to a table in the job log instead.
 
 **If keeping Zig dependencies current matters**, use
 [Renovate](https://docs.renovatebot.com) rather than Dependabot — it handles
@@ -200,11 +206,15 @@ Make `ZIG_VERSION` identical everywhere.
 
 **`zig fmt` reformats a vendored dependency.** `zig fmt` has no ignore file, so
 `EXCLUDE` in `fmt.yml` passes the exclusions as paths. Add your vendored
-directories there.
+directories there. `zig-pkg` is already in the list: since Zig 0.16,
+`zig build` fetches dependencies into `zig-pkg/` next to `build.zig`, and if
+that directory is committed `zig fmt` would check every dependency's source.
+Most projects add it to `.gitignore`.
 
 **A dependency fetch fails on a clean runner but works locally.** Your global
-cache has a copy of something that is no longer at its URL. That is exactly what
-`audit.yml`'s fetch check is for.
+cache or your `zig-pkg/` has a copy of something that is no longer at its URL.
+That is exactly what `audit.yml`'s fetch check is for: it points both
+`ZIG_GLOBAL_CACHE_DIR` and `ZIG_LOCAL_PKG_DIR` at empty directories.
 
 **`-Dno-bin` is rejected.** `build.zig` does not define the option. Harmless —
 the workflow falls back to a full build and says so.

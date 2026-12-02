@@ -29,12 +29,19 @@ name: audit
 #      Put the reason and a review date beside each one.
 #   5. The cron. Daily is defensible for a container; the base layer changes
 #      under you whether or not you are looking.
+#   6. `DOCKERFILE`, `BUILD_CONTEXT` and `BUILD_ARGS`, for the pull request
+#      build. Keep them the same as in ci.yml and release.yml.
 #
 # WHAT IT NEEDS
 #   - The image to exist. On the very first run, before release.yml has ever
 #     published, the scan will fail to pull; that is expected.
 #   - `packages: read` for a private GHCR image, which the job already has.
 #   - A public repository, or GitHub Advanced Security, for the SARIF upload.
+#     Without either, the upload fails. Delete the "Scan" step and "Upload to
+#     code scanning", and drop `security-events: write` and `actions: read`.
+#     Then also delete `skip-setup-trivy: true` from "Fail on findings": it
+#     relies on "Scan" having installed trivy, and without that step there is
+#     no trivy on the runner. The findings then appear only in the job log.
 #
 # WHAT IT PRODUCES
 #   - A failing check when the published image has an unfixed vulnerability at
@@ -66,6 +73,8 @@ env:
   SEVERITY: "HIGH,CRITICAL"
   DOCKERFILE: "./Dockerfile"
   BUILD_CONTEXT: "."
+  # Newline-separated `KEY=value` pairs, as in ci.yml. Not for secrets.
+  BUILD_ARGS: ""
 
 jobs:
   scan:
@@ -102,6 +111,7 @@ jobs:
         with:
           context: ${{ env.BUILD_CONTEXT }}
           file: ${{ env.DOCKERFILE }}
+          build-args: ${{ env.BUILD_ARGS }}
           push: false
           load: true
           tags: audit-target:pr
@@ -156,8 +166,11 @@ jobs:
           ignore-unfixed: true
           vuln-type: "os,library"
           exit-code: "1"
-          # The database was downloaded by the step above; skipping the
-          # update saves a minute and avoids a second rate-limited pull.
+          # Trivy was installed, and its database downloaded, by "Scan"
+          # above; skipping the setup saves a minute and avoids a second
+          # rate-limited pull. Delete this line if "Scan" is deleted (no
+          # code scanning on a private repository): nothing else installs
+          # trivy.
           skip-setup-trivy: true
           cache: "true"
         env:

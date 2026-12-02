@@ -161,7 +161,8 @@ version written into them:
 | Python | `python` |
 | Rust | `rust` |
 | Node | `node` |
-| Java | `maven` |
+| Java (Maven) | `maven` |
+| Java (Gradle) | `simple`, plus `extra-files: ["gradle.properties"]` (block markers; see java/README.md) |
 | C/C++, Zig | `simple`, plus `extra-files` |
 
 For `simple`, point `extra-files` at whatever holds the version and mark the

@@ -51,7 +51,7 @@ concurrency:
 
 env:
   WORKING_DIRECTORY: "."
-  ZIG_VERSION: "0.15.2"
+  ZIG_VERSION: "0.17.1"
 
 jobs:
   test:
@@ -69,7 +69,7 @@ jobs:
           - ubuntu-24.04-arm
           - macos-latest
           - windows-latest
-        zig: ["0.15.2"]
+        zig: ["0.17.1"]
         include:
           # Zig's own development branch. This is the row that gives warning
           # of a breaking standard library change, weeks before the release
@@ -88,7 +88,9 @@ jobs:
           version: ${{ matrix.zig }}
           # Caches the global Zig cache directory, which holds the compiled
           # standard library and every fetched dependency. Without it every
-          # run recompiles the lot.
+          # run recompiles the lot. No `cache-key` needed here: setup-zig
+          # already keys the cache on the runner and the Zig version, which
+          # are the two things this matrix varies.
           use-cache: true
 
       - name: Build
@@ -120,12 +122,20 @@ jobs:
         with:
           version: ${{ env.ZIG_VERSION }}
           use-cache: true
+          # One cache per matrix row. setup-zig keys the cache on the job
+          # name, the Zig version and the runner, so without this the four
+          # rows overwrite each other's cache.
+          cache-key: ${{ matrix.optimize }}
 
       - name: Build
-        run: zig build -Doptimize=${{ matrix.optimize }} --summary all
+        env:
+          OPTIMIZE: ${{ matrix.optimize }}
+        run: zig build -Doptimize="$OPTIMIZE" --summary all
 
       - name: Test
-        run: zig build test -Doptimize=${{ matrix.optimize }} --summary all
+        env:
+          OPTIMIZE: ${{ matrix.optimize }}
+        run: zig build test -Doptimize="$OPTIMIZE" --summary all
 
   # Compiles for every target the project supports but cannot run tests on.
   # Cheap in Zig, because the compiler carries every target's libc, so this
@@ -165,6 +175,10 @@ jobs:
         with:
           version: ${{ env.ZIG_VERSION }}
           use-cache: true
+          # One cache per target, for the same reason as in `optimize`.
+          cache-key: ${{ matrix.target }}
 
       - name: Build
-        run: zig build -Dtarget=${{ matrix.target }} -Doptimize=ReleaseSafe --summary all
+        env:
+          TARGET: ${{ matrix.target }}
+        run: zig build -Dtarget="$TARGET" -Doptimize=ReleaseSafe --summary all

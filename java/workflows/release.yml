@@ -20,6 +20,12 @@ name: Release
 #     GPG_PASSPHRASE            requires a detached GPG signature on every
 #                               artifact and will reject an unsigned upload.
 #
+#   The Publish step hands these to Maven through the settings.xml that
+#   setup-java writes, and to Gradle (the com.vanniktech.maven.publish
+#   plugin) as ORG_GRADLE_PROJECT_* environment variables, which Gradle
+#   reads as project properties: mavenCentralUsername,
+#   mavenCentralPassword, signingInMemoryKey and signingInMemoryKeyPassword.
+#
 #   Store all four as secrets on the `maven-central` environment rather than
 #   on the repository, so only this job can read them, and add a required
 #   reviewer to that environment. The GPG key is the one real long-lived
@@ -62,7 +68,21 @@ name: Release
 #   - Squash merging with the pull request title as the commit subject:
 #       Settings -> General -> Pull Requests -> Default commit message
 #   - The four secrets above, on a `maven-central` GitHub environment.
+#   - Maven: maven-gpg-plugin 3.2.0 or newer. setup-java v6 hands the GPG
+#     passphrase over through `gpg.passphraseEnvName`, which older versions
+#     of the plugin ignore, so they prompt for a passphrase and fail. And
+#     the central-publishing-maven-plugin, with its `publishingServerId`
+#     equal to `server-id` below.
+#   - Gradle: the com.vanniktech.maven.publish plugin, which provides
+#     `publishToMavenCentral`. And, because the build step below names the
+#     `javadocJar` and `sourcesJar` tasks, which only exist when the build
+#     asks for them:
+#       java { withJavadocJar(); withSourcesJar() }
+#     For an application that publishes nowhere but the GitHub release,
+#     remove those two task names from the build step instead.
 #   - A public repository, or GitHub Advanced Security, for the attestations.
+#     On a private repository without it, delete the two attest steps and
+#     `attestations: write`; the cosign bundle still works.
 #
 # WHAT IT PRODUCES
 #   - A tagged GitHub release with signed artifacts, and a Maven Central
@@ -127,15 +147,21 @@ jobs:
         with:
           validate-wrappers: true
 
-      # Building once here, and publishing the same bytes from the jobs below,
-      # rather than letting each job build its own. Two builds of the same
-      # commit are not byte-identical unless the project is configured for
-      # reproducibility, and the whole point of an attestation is that it
-      # covers the artifact people actually received.
+      # Built once here and handed to github-release as an artifact, so the
+      # jars it signs, attests and attaches are exactly the ones built here.
+      # publish-central does NOT reuse them: `deploy` and
+      # `publishToMavenCentral` build, sign and upload in one step, and
+      # feeding them pre-built jars is more machinery than it is worth. So
+      # Central gets a second build of the same tag, byte-identical to these
+      # jars only if the project is configured for reproducible builds (see
+      # the `reproducible` job in ci.yml). Without that, the attestations
+      # cover the GitHub release jars, not the ones on Central.
+      #
+      # Maven Central requires the source and javadoc jars alongside the main
+      # one, and will reject a release without them; hence the extra goals
+      # and tasks.
       - name: Build the artifacts
         env:
-          # Maven Central requires the source and javadoc jars alongside the
-          # main one, and will reject a release without them.
           SOURCE_DATE_EPOCH: "0"
         run: |
           set -euo pipefail
@@ -191,9 +217,12 @@ jobs:
           persist-credentials: false
           ref: ${{ needs.release-please.outputs.tag_name }}
 
-      # setup-java writes the settings.xml that the deploy reads, and imports
-      # the GPG key into the runner's keyring. Both are needed: Central
-      # rejects an unsigned artifact and an unauthenticated upload alike.
+      # For Maven: setup-java writes the settings.xml that the deploy reads,
+      # and imports the GPG key into an isolated keyring. Both are needed:
+      # Central rejects an unsigned artifact and an unauthenticated upload
+      # alike. The `*-env-var` inputs name environment variables, not
+      # values; the Publish step below sets them from the secrets. Gradle
+      # ignores all of this and reads the ORG_GRADLE_PROJECT_* variables.
       - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
         with:
           java-version: ${{ env.JAVA_VERSION }}
@@ -203,21 +232,30 @@ jobs:
           # the id in the pom's <distributionManagement>, or Maven will look
           # for credentials it cannot find and fail with a 401.
           server-id: central
-          server-username: MAVEN_CENTRAL_USERNAME
-          server-password: MAVEN_CENTRAL_PASSWORD
+          server-username-env-var: MAVEN_CENTRAL_USERNAME
+          server-password-env-var: MAVEN_CENTRAL_PASSWORD
           gpg-private-key: ${{ secrets.GPG_PRIVATE_KEY }}
-          gpg-passphrase: GPG_PASSPHRASE
+          # Written into settings.xml as `gpg.passphraseEnvName`, which needs
+          # maven-gpg-plugin 3.2.0 or newer.
+          gpg-passphrase-env-var: GPG_PASSPHRASE
 
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
         if: env.BUILD_TOOL == 'gradle'
         with:
           validate-wrappers: true
 
+      # Builds again from the tag rather than uploading the jars from the
+      # build job; see the comment there.
       - name: Publish
         env:
+          # Maven, through the settings.xml setup-java wrote.
           MAVEN_CENTRAL_USERNAME: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
           MAVEN_CENTRAL_PASSWORD: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
           GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+          # Gradle: the vanniktech plugin's property names. Gradle turns
+          # ORG_GRADLE_PROJECT_x into the project property x.
+          ORG_GRADLE_PROJECT_mavenCentralUsername: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
+          ORG_GRADLE_PROJECT_mavenCentralPassword: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
           ORG_GRADLE_PROJECT_signingInMemoryKey: ${{ secrets.GPG_PRIVATE_KEY }}
           ORG_GRADLE_PROJECT_signingInMemoryKeyPassword: ${{ secrets.GPG_PASSPHRASE }}
         run: |
@@ -233,6 +271,11 @@ jobs:
               ;;
             gradle)
               if [ -x ./gradlew ]; then cmd="./gradlew"; else cmd="gradle"; fi
+              # Uploads a deployment to the Central Portal. It is released
+              # only if the build sets `publishToMavenCentral(automaticRelease
+              # = true)` or mavenCentralAutomaticPublishing=true in
+              # gradle.properties; otherwise press Publish on it at
+              # https://central.sonatype.com/publishing/deployments.
               $cmd --no-daemon publishToMavenCentral -x test
               ;;
           esac
@@ -316,6 +359,17 @@ jobs:
   # no environment secrets — just the workflow's own token. Uncomment this and
   # delete publish-central if the consumers are internal.
   #
+  # Maven: the pom needs a <distributionManagement> repository with
+  # <id>github</id> and the URL https://maven.pkg.github.com/OWNER/REPO.
+  # setup-java writes the credentials for that id, reading GITHUB_ACTOR and
+  # GITHUB_TOKEN by default.
+  # Gradle: the publishing { repositories { maven { ... } } } block needs that
+  # URL, with credentials read from the GITHUB_ACTOR and GITHUB_TOKEN
+  # environment variables.
+  #
+  # Like publish-central, this builds again from the tag rather than reusing
+  # the jars from the build job.
+  #
   # publish-github-packages:
   #   name: publish to GitHub Packages
   #   needs: [release-please, build]
@@ -324,18 +378,38 @@ jobs:
   #   permissions:
   #     contents: read
   #     packages: write
+  #   defaults:
+  #     run:
+  #       shell: bash
+  #       working-directory: ${{ env.WORKING_DIRECTORY }}
   #   steps:
   #     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
   #       with:
+  #         persist-credentials: false
   #         ref: ${{ needs.release-please.outputs.tag_name }}
   #     - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
   #       with:
-  #         java-version: "21"
-  #         distribution: temurin
-  #         cache: maven
+  #         java-version: ${{ env.JAVA_VERSION }}
+  #         distribution: ${{ env.DISTRIBUTION }}
+  #         cache: ${{ env.BUILD_TOOL }}
   #         # setup-java knows this server id and writes the right settings.xml.
   #         server-id: github
+  #     - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+  #       if: env.BUILD_TOOL == 'gradle'
+  #       with:
+  #         validate-wrappers: true
   #     - name: Publish
   #       env:
   #         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-  #       run: ./mvnw --batch-mode --no-transfer-progress -DskipTests deploy
+  #       run: |
+  #         set -euo pipefail
+  #         case "$BUILD_TOOL" in
+  #           maven)
+  #             if [ -x ./mvnw ]; then cmd="./mvnw"; else cmd="mvn"; fi
+  #             $cmd --batch-mode --no-transfer-progress -DskipTests deploy
+  #             ;;
+  #           gradle)
+  #             if [ -x ./gradlew ]; then cmd="./gradlew"; else cmd="gradle"; fi
+  #             $cmd --no-daemon publish -x test
+  #             ;;
+  #         esac

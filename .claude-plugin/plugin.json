@@ -1,0 +1,16 @@
+{
+  "name": "basic-github-actions",
+  "description": "Sets up GitHub Actions workflows and Dependabot for a repository from the basic-github-actions library, asking what you want and pinning every action to a commit SHA.",
+  "author": {
+    "name": "danudey"
+  },
+  "repository": "https://github.com/danudey/basic-github-actions",
+  "license": "CC0-1.0",
+  "keywords": [
+    "github-actions",
+    "ci",
+    "dependabot",
+    "release-please",
+    "supply-chain"
+  ]
+}

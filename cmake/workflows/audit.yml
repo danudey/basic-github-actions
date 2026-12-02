@@ -26,12 +26,11 @@ name: audit
 #                 else in this file will say so.
 #
 # WHAT TO CHANGE
-#   1. `SOURCE_DIR`, if CMakeLists.txt is not at the repository root.
-#   2. `.trivyignore`, for findings that are known and unfixable here. Put the
+#   1. `.trivyignore`, for findings that are known and unfixable here. Put the
 #      reason and a review date beside each one; an unexplained ignore entry
 #      outlives the problem it was added for.
-#   3. The cron. Weekly is a reasonable default.
-#   4. Delete the `submodules` job if the project has none.
+#   2. The cron. Weekly is a reasonable default.
+#   3. Delete the `submodules` job if the project has none.
 #
 # WHAT IT NEEDS
 #   - A public repository, or GitHub Advanced Security, for the SARIF uploads.
@@ -58,8 +57,9 @@ concurrency:
   group: audit-${{ github.ref }}
   cancel-in-progress: true
 
-env:
-  SOURCE_DIR: "."
+# No SOURCE_DIR here, unlike the other workflows: every job scans the whole
+# checkout, because vendored code outside the CMake project is exactly what
+# they are looking for.
 
 jobs:
   osv-scanner:

@@ -27,12 +27,26 @@ name: codequality
 #   2. `.hadolint.yaml` in the repository, for rules that do not apply. The
 #      usual first entry is `DL3008` (pin apt versions), which is good advice
 #      and impractical on Debian.
-#   3. `trivy-config.yaml`, or the `skip-dirs` input, if the scan is picking
-#      up vendored third-party manifests you do not control.
+#   3. The `skip-dirs` input, or a `trivy.yaml` at the repository root, if
+#      the scan is picking up vendored third-party manifests you do not
+#      control. Trivy reads `trivy.yaml` from the working directory on its
+#      own; a config file under any other name is ignored unless it is passed
+#      with the action's `trivy-config:` input. Inputs set on the step win
+#      over the file.
 #
 # WHAT IT NEEDS
 #   - A public repository, or GitHub Advanced Security on a private one, for
-#     the SARIF uploads.
+#     the SARIF uploads. Without either, the uploads fail; make both jobs
+#     report in the log instead:
+#       hadolint       delete "Upload to code scanning" and "Fail if hadolint
+#                      found anything"; on "Run hadolint" set `format: tty`
+#                      and delete `id`, `continue-on-error` and
+#                      `output-file`, so the step fails by itself.
+#       trivy-config   delete "Upload to code scanning"; on "Scan the
+#                      configuration" set `format: table`, add
+#                      `exit-code: "1"` and delete `output`. As written this
+#                      job reports but never fails, so this makes it a gate.
+#     and in both jobs drop `security-events: write` and `actions: read`.
 #   - No secrets.
 #
 # WHAT IT PRODUCES

@@ -83,7 +83,7 @@ permissions:
 
 env:
   WORKING_DIRECTORY: "."
-  ZIG_VERSION: "0.15.2"
+  ZIG_VERSION: "0.17.1"
   # The executable name from build.zig, and the stem of every archive.
   BINARY_NAME: "tool"
   # ReleaseSafe | ReleaseFast | ReleaseSmall
@@ -149,14 +149,20 @@ jobs:
         with:
           version: ${{ env.ZIG_VERSION }}
           use-cache: true
+          # One cache per target. setup-zig keys the cache on the job name,
+          # the Zig version and the runner, so without this every row of the
+          # matrix would overwrite the same cache.
+          cache-key: ${{ matrix.target }}
 
       - name: Build
         working-directory: ${{ env.WORKING_DIRECTORY }}
+        env:
+          TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
           zig build \
-            -Dtarget=${{ matrix.target }} \
-            -Doptimize=${{ env.OPTIMIZE }} \
+            -Dtarget="$TARGET" \
+            -Doptimize="$OPTIMIZE" \
             --prefix zig-out \
             --summary all
           ls -lR zig-out
@@ -195,7 +201,7 @@ jobs:
           sha256sum "$archive" > "${archive}.sha256"
 
           echo "archive=${archive}" >> "$GITHUB_OUTPUT"
-          echo "dir=${{ env.WORKING_DIRECTORY }}/staging" >> "$GITHUB_OUTPUT"
+          echo "dir=${WORKING_DIRECTORY}/staging" >> "$GITHUB_OUTPUT"
 
       # A signed SLSA provenance statement: which workflow, at which commit,
       # on which runner, produced exactly these bytes. Stored by GitHub

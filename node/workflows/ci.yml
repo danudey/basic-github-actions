@@ -17,10 +17,15 @@ name: CI
 #   3. The `node` matrix. Every version the project supports, which should
 #      match the `engines.node` range in package.json. Nothing checks that
 #      agreement for you, and a version in `engines` but not here is the
-#      usual source of "it does not work on Node 20".
-#   4. The script names in the steps below (`build`, `test`, `typecheck`).
-#      Delete a step if package.json has no such script; a missing script is
-#      a hard failure, not a skip.
+#      usual source of "it does not work on Node 22".
+#   4. `NODE_VERSION`: the newest line in the matrix. The coverage report is
+#      kept from that run, and the `pack` job runs on it.
+#   5. The script names in the steps below (`build`, `test`, `typecheck`).
+#      `typecheck` and `build` are skipped when package.json has no such
+#      script; `test` is not, so a repository with no tests fails loudly.
+#   6. `COREPACK_VERSION`, Yarn 2+ only: the Corepack that provides `yarn`,
+#      since Node 25 and later no longer ship it. Ignored for npm, pnpm and
+#      Yarn 1.
 #
 # WHAT IT NEEDS
 #   - A committed lock file. Every install below uses the frozen-lockfile mode
@@ -51,6 +56,13 @@ env:
   PACKAGE_MANAGER: "pnpm"
   WORKING_DIRECTORY: "."
   PNPM_VERSION: "10"
+  # The newest entry in the test matrix below.
+  NODE_VERSION: "26"
+  # Yarn 2+ only: the Corepack that provides `yarn`. Exact version, see
+  # the "Enable Corepack" step.
+  COREPACK_VERSION: "0.36.0"
+  # Corepack otherwise asks before downloading the Yarn release.
+  COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
 
 jobs:
   test:
@@ -71,16 +83,16 @@ jobs:
           - windows-latest
         # Even-numbered Node releases are the LTS ones. Testing an odd
         # release is only worth it if you intend to support it.
-        node: ["20", "22", "24"]
+        node: ["22", "24", "26"]
         # The full matrix on Linux; only the newest elsewhere. Delete this to
         # test everything everywhere, at roughly three times the minutes.
         exclude:
-          - { os: macos-latest, node: "20" }
           - { os: macos-latest, node: "22" }
-          - { os: windows-latest, node: "20" }
+          - { os: macos-latest, node: "24" }
           - { os: windows-latest, node: "22" }
-          - { os: ubuntu-24.04-arm, node: "20" }
+          - { os: windows-latest, node: "24" }
           - { os: ubuntu-24.04-arm, node: "22" }
+          - { os: ubuntu-24.04-arm, node: "24" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -92,6 +104,26 @@ jobs:
         if: env.PACKAGE_MANAGER == 'pnpm'
         with:
           version: ${{ env.PNPM_VERSION }}
+
+      # Yarn 2+ ("Berry") is delivered by Corepack, which Node stopped
+      # bundling at 25, and the runner's global `yarn` is Yarn 1. So a pinned
+      # Corepack is installed with the runner's own Node (22 on every hosted
+      # image, which its `engines` admits), and its `yarn` shim is put
+      # first on PATH. It runs before setup-node because setup-node's Yarn
+      # cache already calls `yarn`. A Yarn 1 project (no .yarnrc.yml, no
+      # packageManager field) skips it and keeps the runner's Yarn 1.
+      - name: Enable Corepack
+        if: env.PACKAGE_MANAGER == 'yarn'
+        run: | # zizmor: ignore[adhoc-packages] exact version, from COREPACK_VERSION
+          set -euo pipefail
+          if [ ! -f .yarnrc.yml ] && ! grep -q '"packageManager"' package.json; then
+            echo "Yarn 1 project: using the runner's yarn."
+            exit 0
+          fi
+          npm install --prefix "${RUNNER_TEMP}/corepack" --no-audit --no-fund "corepack@${COREPACK_VERSION}"
+          "${RUNNER_TEMP}/corepack/node_modules/.bin/corepack" enable \
+            --install-directory "${RUNNER_TEMP}/corepack-bin" yarn
+          echo "${RUNNER_TEMP}/corepack-bin" >> "$GITHUB_PATH"
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -138,17 +170,33 @@ jobs:
       # A type check is not a lint: it finds real defects. It lives here
       # rather than in codequality.yml because its answer can depend on the
       # Node version's own type definitions.
+      #
+      # Skipped when package.json has no such script. Not with `--if-present`:
+      # pnpm and Yarn pass anything after the script name on to the script,
+      # so the flag would reach `tsc` instead of the manager.
       - name: Type check
-        run: $RUN typecheck --if-present
+        run: |
+          set -euo pipefail
+          if node -e 'process.exit(require("./package.json").scripts?.[process.argv[1]] ? 0 : 1)' typecheck; then
+            $RUN typecheck
+          else
+            echo "No typecheck script in package.json; skipped."
+          fi
 
       - name: Build
-        run: $RUN build --if-present
+        run: |
+          set -euo pipefail
+          if node -e 'process.exit(require("./package.json").scripts?.[process.argv[1]] ? 0 : 1)' build; then
+            $RUN build
+          else
+            echo "No build script in package.json; skipped."
+          fi
 
       - name: Test
         run: $RUN test
 
       - name: Keep the coverage report
-        if: matrix.os == 'ubuntu-latest' && matrix.node == '24'
+        if: matrix.os == 'ubuntu-latest' && matrix.node == env.NODE_VERSION
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage
@@ -157,7 +205,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  # Packs the tarball npm would publish and looks inside it. Catches the
+  # Packs the tarball that would be published and looks inside it. Catches the
   # `files` field that excludes the built output, and the build artefact that
   # was never committed or generated — both of which install cleanly and then
   # fail on import. Worth running on every pull request, because the release
@@ -179,9 +227,23 @@ jobs:
         with:
           version: ${{ env.PNPM_VERSION }}
 
+      # Yarn 2+ only. See the same step in the test job.
+      - name: Enable Corepack
+        if: env.PACKAGE_MANAGER == 'yarn'
+        run: | # zizmor: ignore[adhoc-packages] exact version, from COREPACK_VERSION
+          set -euo pipefail
+          if [ ! -f .yarnrc.yml ] && ! grep -q '"packageManager"' package.json; then
+            echo "Yarn 1 project: using the runner's yarn."
+            exit 0
+          fi
+          npm install --prefix "${RUNNER_TEMP}/corepack" --no-audit --no-fund "corepack@${COREPACK_VERSION}"
+          "${RUNNER_TEMP}/corepack/node_modules/.bin/corepack" enable \
+            --install-directory "${RUNNER_TEMP}/corepack-bin" yarn
+          echo "${RUNNER_TEMP}/corepack-bin" >> "$GITHUB_PATH"
+
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "24"
+          node-version: ${{ env.NODE_VERSION }}
           cache: ${{ env.PACKAGE_MANAGER }}
           cache-dependency-path: ${{ env.WORKING_DIRECTORY }}/${{ env.PACKAGE_MANAGER == 'npm' && 'package-lock.json' || env.PACKAGE_MANAGER == 'pnpm' && 'pnpm-lock.yaml' || 'yarn.lock' }}
 
@@ -189,16 +251,38 @@ jobs:
         run: |
           set -euo pipefail
           case "$PACKAGE_MANAGER" in
-            npm)  npm ci ;;
-            pnpm) pnpm install --frozen-lockfile ;;
-            yarn) yarn install --immutable || yarn install --frozen-lockfile ;;
+            npm)  npm ci; run="npm run" ;;
+            pnpm) pnpm install --frozen-lockfile; run="pnpm run" ;;
+            yarn) yarn install --immutable || yarn install --frozen-lockfile; run="yarn run" ;;
+            *)
+              echo "::error::PACKAGE_MANAGER must be npm, pnpm or yarn" >&2
+              exit 1
+              ;;
           esac
-          npm run build --if-present
+          if node -e 'process.exit(require("./package.json").scripts?.[process.argv[1]] ? 0 : 1)' build; then
+            $run build
+          else
+            echo "No build script in package.json; skipped."
+          fi
 
+      # Packed by the project's own manager: pnpm and Yarn 2+ rewrite a
+      # `workspace:` dependency into a real version range as they pack, and
+      # `npm pack` does not, which would publish an uninstallable package.
+      # Yarn 1 has no `workspace:` protocol, so npm packs for it.
       - name: Pack and inspect
         run: |
           set -euo pipefail
-          npm pack --pack-destination .
+          case "$PACKAGE_MANAGER" in
+            pnpm) pnpm pack --pack-destination "$PWD" ;;
+            yarn)
+              if [ "$(yarn --version | cut -d. -f1)" = 1 ]; then
+                npm pack --pack-destination .
+              else
+                yarn pack --out "$PWD/%s-%v.tgz"
+              fi
+              ;;
+            *) npm pack --pack-destination . ;;
+          esac
           # A glob rather than `ls`, so a filename with a space or a newline
           # in it cannot split into two words.
           tarballs=(./*.tgz)

@@ -26,12 +26,28 @@ name: codequality
 #   2. `.clang-tidy` in the repository. This is where the value is; without
 #      one you get clang-tidy's defaults, which are close to nothing. A
 #      reasonable starting point is in the README beside this file.
-#   3. `LINT_PATHS`: which directories to lint. Point it at your own source
+#   3. `LINT_PATHS`: which directories to lint, as plain directory paths
+#      relative to the repository root (not to `SOURCE_DIR`), separated by
+#      spaces; `.` means the whole repository. Point it at your own source
 #      only — running clang-tidy over vendored third-party headers produces
-#      thousands of findings you cannot fix.
+#      thousands of findings you cannot fix. Both jobs read the same list:
+#      cppcheck takes the directories as they are, and the clang-tidy job
+#      turns them into one anchored regex (`^<checkout>/(src/|include/)`),
+#      because run-clang-tidy treats its arguments as regexes searched
+#      anywhere in a file's absolute path, so a bare `src` would also match
+#      `third_party/zlib/src/` and `build/_deps/fmt-src/`. clang-tidy only
+#      visits files in compile_commands.json, which holds no headers: headers
+#      are reached through `HeaderFilterRegex` in `.clang-tidy`.
 #   4. `CMAKE_ARGS`, so the configure step matches ci.yml. clang-tidy sees the
 #      code as the compiler was told to see it, so a missing `-D` here means
 #      it lints a different program.
+#   5. `CPPCHECK_STD`: the language standards cppcheck parses with, as
+#      space-separated `--std` values. Match the project's
+#      `CMAKE_CXX_STANDARD`; cppcheck keeps one standard per language, so a
+#      project with C sources too lists both (`c11 c++17`). A standard newer
+#      than the code's makes cppcheck accept what the compiler rejects, and
+#      an older one makes it misparse modern syntax.
+#   6. `CPPCHECK_VERSION` on the "Install cppcheck" step.
 #
 # WHAT IT NEEDS
 #   - A public repository, or GitHub Advanced Security on a private one, for
@@ -61,9 +77,13 @@ concurrency:
 env:
   SOURCE_DIR: "."
   CMAKE_ARGS: ""
-  # Space-separated directories holding your own source. Do not point this at
-  # the repository root if third-party code is vendored in it.
+  # Space-separated directories holding your own source, relative to the
+  # repository root. Plain paths, not regexes: the clang-tidy job anchors
+  # them itself. Do not use "." if third-party code is vendored in the
+  # repository.
   LINT_PATHS: "src include"
+  # cppcheck's --std, one value per language. "c11 c++20" for C and C++.
+  CPPCHECK_STD: "c++20"
 
 jobs:
   clang-tidy:
@@ -130,10 +150,29 @@ jobs:
           # run-clang-tidy parallelises across the compilation database and is
           # shipped with clang-tidy itself. `-quiet` suppresses the per-file
           # banner, which otherwise buries the findings.
+          #
+          # Its file arguments are regexes searched anywhere in each file's
+          # absolute path, so LINT_PATHS' plain directories are turned into
+          # one regex anchored at the checkout: "src include" becomes
+          # ^/home/runner/work/repo/repo/(src/|include/). Without the anchor,
+          # "src" also matches a vendored third_party/x/src/ and the
+          # FetchContent sources under build/_deps/.
+          esc() { printf '%s' "$1" | sed -e 's/[][\\.*^$+?(){}|]/\\&/g'; }
+          alts=()
           # LINT_PATHS unquoted on purpose: it is a space-separated list
           # of directories.
           # shellcheck disable=SC2086
-          run-clang-tidy -p build -quiet ${LINT_PATHS} \
+          for dir in ${LINT_PATHS}; do
+            dir="${dir#./}"
+            dir="${dir%/}"
+            case "${dir}" in
+              . | "") alts+=("") ;;
+              *) alts+=("$(esc "${dir}")/") ;;
+            esac
+          done
+          regex="^$(esc "$PWD")/($(IFS='|'; echo "${alts[*]}"))"
+          echo "linting files matching: ${regex}"
+          run-clang-tidy -p build -quiet "${regex}" \
             | clang-tidy-sarif > clang-tidy.sarif
           # Render the same findings into the log so the run is not silent,
           # and take the exit status from the renderer.
@@ -202,6 +241,15 @@ jobs:
           # missingInclude and unusedFunction are suppressed because both are
           # unreliable without the full build: the first fires on every
           # system header, the second on every exported symbol in a library.
+          #
+          # One --std per entry in CPPCHECK_STD: cppcheck keeps a C standard
+          # and a C++ standard separately.
+          std_args=()
+          for std in ${CPPCHECK_STD}; do
+            std_args+=("--std=${std}")
+          done
+          # LINT_PATHS unquoted on purpose: a space-separated list of
+          # directories, which cppcheck takes as paths.
           # shellcheck disable=SC2086
           cppcheck \
             --enable=all \
@@ -210,7 +258,7 @@ jobs:
             --suppress=missingIncludeSystem \
             --suppress=unusedFunction \
             --suppress=checkersReport \
-            --std=c++20 \
+            "${std_args[@]}" \
             --output-format=sarif \
             --error-exitcode=1 \
             ${LINT_PATHS} 2> cppcheck.sarif

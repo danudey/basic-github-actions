@@ -32,7 +32,7 @@ So switching managers is one line per workflow, not a rewrite.
 | | needs | install command used | run prefix |
 |---|---|---|---|
 | `uv` | `uv.lock` + `[project]` in `pyproject.toml` | `uv sync --frozen --all-extras --dev` | `uv run --frozen` |
-| `poetry` | `poetry.lock` + `[tool.poetry]` | `poetry install --with dev --all-extras` | `poetry run` |
+| `poetry` | `poetry.lock` + `[tool.poetry]` | `poetry install --with dev --all-extras` (groups from `POETRY_GROUPS`) | `poetry run` |
 | `pip` | `pyproject.toml` with a `dev` extra | `pip install -e .[dev]` | *(none)* |
 
 **uv is the recommended one** and the default: it manages its own interpreters
@@ -54,10 +54,14 @@ release path does not need the knob.
 |---|---|---|
 | all | `PACKAGE_MANAGER` | `uv`, `poetry` or `pip` |
 | all | `WORKING_DIRECTORY` | the directory holding `pyproject.toml` |
-| `ci.yml` | `TEST_COMMAND`, `TYPECHECK_COMMAND` | if not pytest and mypy |
+| `ci.yml` | `TEST_COMMAND`, `TYPECHECK_COMMAND` | if not pytest and mypy; the default needs `pytest-cov` (below) |
+| `ci.yml` | `IMPORT_NAME` | the module the import check imports; empty means the repository name with `-` → `_` |
+| `ci.yml` | `COVERAGE_PYTHON`, `COVERAGE_OS` | the run that keeps `coverage.xml`: the newest `matrix.python` entry, on Linux |
 | `ci.yml` | `PIP_INSTALL` | pip only; an extra or `-r requirements-dev.txt` |
+| `ci.yml` | `POETRY_GROUPS` | Poetry only; the groups for `--with`, `""` for none |
 | `codequality.yml`, `fmt.yml` | `RUFF_VERSION` | **keep these two identical** |
 | `audit.yml` | `IGNORE_VULNS` | advisory IDs, space-separated, each documented |
+| `release.yml`, `release-binary-wheels.yml` | `PYPI_PROJECT` | the PyPI name, for the deployment link; defaults to the repository name |
 | `release-binary-wheels.yml` | `CIBW_BUILD`, `CIBW_SKIP` | which wheels to build |
 
 ### The Python version matrix
@@ -65,6 +69,25 @@ release path does not need the knob.
 `ci.yml`'s `matrix.python` should match `requires-python` in `pyproject.toml`.
 Nothing checks that agreement, and a version claimed there but not tested here
 is the usual source of "it does not work on 3.9".
+
+`COVERAGE_PYTHON` names the run whose coverage report is kept, and has to be
+the newest entry of `matrix.python` (a matrix cannot read env values, so this
+is kept in step by hand). Raise both together; a `COVERAGE_PYTHON` that matches
+no matrix entry keeps no report and says nothing.
+
+### pytest-cov
+
+The default `TEST_COMMAND` is
+`pytest -v --cov --cov-report=xml --cov-report=term-missing`. `--cov` comes
+from the `pytest-cov` plugin, and without it pytest stops with "unrecognized
+arguments: --cov". Either add `pytest-cov` to the dev dependencies, or set
+`TEST_COMMAND` to `"pytest -v"` and delete the "Keep the coverage report" step.
+
+### Poetry dependency groups
+
+`poetry install --with dev` fails with "Group(s) not found" on a project that
+has no `dev` group. `POETRY_GROUPS` is what `ci.yml` passes to `--with`: set
+it to the project's group names (`"test,lint"`), or `""` to pass no `--with`.
 
 The matrix runs all versions on Linux and only the newest elsewhere, on the
 grounds that what the other platforms test is the filesystem rather than the
@@ -188,10 +211,20 @@ Setup, once per project:
 1. Create the GitHub environments `pypi` and `testpypi`
    (Settings → Environments). Add a required reviewer to `pypi` if you want a
    manual gate on every release.
-2. On <https://pypi.org/manage/account/publishing/>, add a publisher:
+2. Add a publisher on PyPI:
+   - A project **not yet on PyPI**: a *pending publisher* at
+     <https://pypi.org/manage/account/publishing/>. It also asks for the PyPI
+     project name, and creates the project on the first upload.
+   - A project **already on PyPI**: its own page,
+     `https://pypi.org/manage/project/<name>/settings/publishing/`.
+
+   Either way:
    - Owner / repository: yours
    - Workflow filename: `release.yml` (or `release-binary-wheels.yml`)
    - Environment: `pypi`
+
+   If the PyPI name is not the repository name, set `PYPI_PROJECT` in the
+   workflow so the deployment link points at the right page.
 3. Repeat at <https://test.pypi.org/manage/account/publishing/> with environment
    `testpypi`, or delete the `testpypi` job.
 
@@ -230,3 +263,7 @@ time; remove a pattern from the skip list only when somebody asks for it.
 **The wheel installs and then fails to import.** The `pack`-equivalent check is
 in `ci.yml`'s `build` job: it lists the wheel's contents, because a wheel
 containing nothing but a `.dist-info` directory installs perfectly cleanly.
+
+**The "Import check" step fails with `ModuleNotFoundError`.** It imports
+`IMPORT_NAME`, which defaults to the repository name with `-` turned into `_`.
+Set it when the package's import name is something else.

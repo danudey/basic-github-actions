@@ -6,13 +6,21 @@ version: 2
 # another file.
 #
 # WHICH PYTHON ECOSYSTEM TO USE
-#   Dependabot has one Python ecosystem, `pip`, and it reads whichever of
-#   these it finds: pyproject.toml (with or without a uv.lock or poetry.lock),
-#   requirements*.txt, Pipfile, and setup.py. The name is historical; it does
-#   not mean you have to use pip.
-#
-#   uv and Poetry lock files are both updated in place, so a bump arrives as a
+#   Dependabot has two Python ecosystems, and the lock file decides between
+#   them:
+#     uv.lock      `uv`. The `pip` ecosystem does not understand uv.lock: it
+#                  would bump pyproject.toml and leave the lock behind, and
+#                  every such pull request would then fail fmt.yml's lock
+#                  check and `uv sync --frozen` in ci.yml.
+#     anything     `pip`, which reads pyproject.toml (with or without a
+#     else         poetry.lock), requirements*.txt, Pipfile and setup.py. The
+#                  name is historical; it covers Poetry and pipenv too.
+#   Either way the lock file is updated in place, so a bump arrives as a
 #   change to pyproject.toml and the lock together, which is what you want.
+#
+#   The entry below uses `uv`, matching the workflows' default
+#   PACKAGE_MANAGER. For a pip or Poetry project, change its
+#   `package-ecosystem` to `pip`; nothing else in the entry needs to change.
 
 updates:
   # The actions in .github/workflows. They are pinned to commit SHAs, which
@@ -42,7 +50,10 @@ updates:
       - ci
 
   # The Python project. `directory` is where pyproject.toml lives.
-  - package-ecosystem: pip
+  # Without a uv.lock (pip or Poetry), use this line instead of the one
+  # after it:
+  # - package-ecosystem: pip
+  - package-ecosystem: uv
     directory: /
     # Wait a week before proposing a new release: most malicious or broken
     # releases are caught and yanked within days. Security updates ignore it.
