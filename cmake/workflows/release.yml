@@ -126,10 +126,10 @@ jobs:
           # year's Ubuntu.
           - name: linux-x86_64
             runner: ubuntu-latest
-            container: quay.io/pypa/manylinux_2_28_x86_64@sha256:55a36963bc0504cdf004011001c1072306402f0b8b83be5a5eba7068f93eec53 # 2026.11.21-1
+            container: quay.io/pypa/manylinux_2_28_x86_64@sha256:138aa47510791068def4919c447e639cbcf5b40ccd70950015782bfda3f0503f # 2026.11.27-1
           - name: linux-aarch64
             runner: ubuntu-24.04-arm
-            container: quay.io/pypa/manylinux_2_28_aarch64@sha256:126d9eea9d6b1717f3e17b2b3ac51da04ef159a5f935dac36fe92d621dc8f246 # 2026.11.21-1
+            container: quay.io/pypa/manylinux_2_28_aarch64@sha256:e54f92a88be36c7a085264875afa7d21251f20dd9dccc9e2fbddaa554f45ba82 # 2026.11.27-1
           - name: macos-arm64
             runner: macos-latest
             container: ""
@@ -146,7 +146,7 @@ jobs:
           ref: ${{ needs.release-please.outputs.tag_name }}
           submodules: recursive
 
-      - uses: lukka/get-cmake@f86dd60acae0d132056913e248bdabf0e0580b7a # v4.4.5
+      - uses: lukka/get-cmake@a1a8216777d3cbbf5602c73b9ddd3e98257ecdc4 # v4.5.1
 
       # No -G here, unlike ci.yml: each runner's default generator is used.
       # On Windows that is the Visual Studio generator, which finds MSVC on
@@ -240,7 +240,7 @@ jobs:
       # Go or Cargo SBOM — that is a fact about C++ packaging, not about this
       # step — but it does pick up vendored libraries and vcpkg manifests.
       - name: Generate an SBOM
-        uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           path: ${{ steps.package.outputs.dir }}/${{ steps.package.outputs.name }}
           format: spdx-json
@@ -254,7 +254,7 @@ jobs:
           subject-path: ${{ steps.package.outputs.dir }}/${{ steps.package.outputs.archive }}
           sbom-path: ${{ steps.package.outputs.dir }}/${{ steps.package.outputs.name }}.spdx.json
 
-      - uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
       # Belt and braces alongside the attestation above. The attestation lives
       # in GitHub's store and needs `gh` to check; this bundle sits next to
@@ -298,7 +298,7 @@ jobs:
       contents: write
       id-token: write
     steps:
-      - uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
       - name: Combine and sign the checksums
         env:
