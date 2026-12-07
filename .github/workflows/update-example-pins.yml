@@ -50,7 +50,7 @@ jobs:
       - name: Mint a GitHub App token
         id: app-token
         if: vars.PIN_UPDATER_APP_ID != ''
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           app-id: ${{ vars.PIN_UPDATER_APP_ID }}
           private-key: ${{ secrets.PIN_UPDATER_APP_KEY }}
@@ -62,7 +62,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: .github/tools/go.mod
           cache-dependency-path: .github/tools/go.sum
@@ -123,7 +123,7 @@ jobs:
       # Commits go through the API (`sign-commits`), so they are signed and
       # attributed to whichever token opened the pull request.
       - name: Open or update the pull request
-        uses: peter-evans/create-pull-request@5f6978faf089d4d20b00c7766989d076bb2fc7f1 # v8.1.1
+        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
         with:
           token: ${{ steps.app-token.outputs.token || github.token }}
           branch: ci/update-example-pins
