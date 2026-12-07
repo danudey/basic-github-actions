@@ -136,7 +136,7 @@ jobs:
           persist-credentials: false
           ref: ${{ needs.release-please.outputs.tag_name }}
 
-      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           java-version: ${{ env.JAVA_VERSION }}
           distribution: ${{ env.DISTRIBUTION }}
@@ -223,7 +223,7 @@ jobs:
       # alike. The `*-env-var` inputs name environment variables, not
       # values; the Publish step below sets them from the secrets. Gradle
       # ignores all of this and reads the ORG_GRADLE_PROJECT_* variables.
-      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           java-version: ${{ env.JAVA_VERSION }}
           distribution: ${{ env.DISTRIBUTION }}
@@ -318,7 +318,7 @@ jobs:
       # describes what is inside the artifact rather than what the build file
       # declares.
       - name: Generate an SBOM
-        uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           path: dist
           format: spdx-json
@@ -332,7 +332,7 @@ jobs:
           subject-path: dist/*.jar
           sbom-path: dist/sbom.spdx.json
 
-      - uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
       # Keyless, unlike the GPG signature above: the certificate is issued to
       # this workflow's OIDC identity, so there is nothing to manage and
